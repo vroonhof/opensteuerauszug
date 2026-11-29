@@ -2,10 +2,12 @@
 
 These tests run against sample directories discovered via the standard
 sample-discovery mechanism (``tests/samples/import/mssb/``,
-``private/samples/import/mssb/``, or ``EXTRA_SAMPLE_DIR/import/mssb/``).
+``private/samples/import/mssb/``, or ``EXTRA_SAMPLE_DIR/import/mssb/``),
+plus a deterministic CLI end-to-end test with exact balance assertions.
 See ``design/testing.md`` for details.
 """
 
+import csv
 from datetime import date
 import os
 from pathlib import Path
@@ -16,7 +18,12 @@ import pytest
 from typer.testing import CliRunner
 
 from opensteuerauszug.core.kursliste_manager import KurslisteManager
-from opensteuerauszug.importers.mssb.mssb_importer import MssbImporter
+from opensteuerauszug.importers.mssb.mssb_importer import (
+    IGNORED_KINDS,
+    MssbImporter,
+    classify_report,
+    collect_sources,
+)
 from opensteuerauszug.steuerauszug import app
 from tests.utils.samples import get_sample_dirs
 
@@ -24,6 +31,7 @@ runner = CliRunner()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SAMPLE_DIRS = get_sample_dirs("import/mssb", extensions=[".csv", ".zip"])
+_MSSB_DATE_YEAR_RE = re.compile(r"\b\d{2}-[A-Z][a-z]{2}-(20\d{2})\b")
 
 CONFIG_TOML = """
 [general]
@@ -37,13 +45,33 @@ account_number = "MSSB-123"
 
 
 def _detect_tax_year(sample_dir: str) -> int:
-    """Detect the tax year from the sample directory name or its filenames."""
+    """Detect the tax year from the directory/file names or the MSSB report dates."""
     candidates = [Path(sample_dir).name, *sorted(os.listdir(sample_dir))]
     for candidate in candidates:
         match = re.search(r"(?:^|[^0-9])(20[2-3]\d)(?:[^0-9]|$)", candidate)
         if match:
             return int(match.group(1))
-    return 2025
+
+    paths: list[str] = []
+    for root, dirs, files in os.walk(sample_dir):
+        dirs.sort()
+        paths.extend(
+            os.path.join(root, name)
+            for name in sorted(files)
+            if name.lower().endswith((".csv", ".zip"))
+        )
+
+    years: list[int] = []
+    for source in collect_sources(paths):
+        kind = classify_report(source.name, source.text)
+        if kind is None or kind in IGNORED_KINDS:
+            continue
+        for line in source.text.splitlines():
+            if "report run on" in line.lower():
+                continue
+            years.extend(int(m) for m in _MSSB_DATE_YEAR_RE.findall(line))
+
+    return max(years) if years else 2025
 
 
 def _find_kursliste_dir_for_year(tax_year: int) -> Path | None:
@@ -54,6 +82,90 @@ def _find_kursliste_dir_for_year(tax_year: int) -> Path | None:
         if tax_year in manager.get_available_years():
             return Path(directory)
     return None
+
+
+def _validate_ech0196_xml(xml_path: Path) -> ET._ElementTree:
+    specs_dir = PROJECT_ROOT / "specs"
+
+    class _LocalXsdResolver(ET.Resolver):
+        def resolve(self, url, pubid, context):
+            candidate = specs_dir / url.rsplit("/", 1)[-1] if url else None
+            if candidate is not None and candidate.exists():
+                return self.resolve_filename(str(candidate), context)
+            return None
+
+    xsd_parser = ET.XMLParser()
+    xsd_parser.resolvers.add(_LocalXsdResolver())
+    schema = ET.XMLSchema(ET.parse(str(specs_dir / "eCH-0196-2-2.xsd"), parser=xsd_parser))
+    xml_doc = ET.parse(str(xml_path))
+    assert schema.validate(xml_doc), f"XSD validation failed:\n{schema.error_log}"
+    return xml_doc
+
+
+def _write_csv(path: Path, rows: list[list[str]]) -> None:
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle).writerows(rows)
+
+
+def _write_2025_fixture_reports(directory: Path) -> None:
+    _write_csv(
+        directory / "Releases Report.csv",
+        [
+            [
+                "Vest Date",
+                "Order Number",
+                "Plan",
+                "Type",
+                "Status",
+                "Price",
+                "Quantity",
+                "Net Cash Proceeds",
+                "Net Share Proceeds",
+                "Tax Payment Method",
+            ],
+            [
+                "25-Mar-2025",
+                "R-1",
+                "GSU Class C",
+                "Release",
+                "Complete",
+                "$160.00",
+                "20.000",
+                "$0.00",
+                "10.000",
+                "Fractional Shares",
+            ],
+        ],
+    )
+    _write_csv(
+        directory / "Withdrawals Report.csv",
+        [
+            [
+                "Execution Date",
+                "Order Number",
+                "Plan",
+                "Type",
+                "Order Status",
+                "Price",
+                "Quantity",
+                "Net Amount",
+                "Net Share Proceeds",
+                "Tax Payment Method",
+            ],
+            [
+                "10-Jun-2025",
+                "S-1",
+                "GSU Class C",
+                "Sale",
+                "Complete",
+                "$170.00",
+                "-4",
+                "$680.00",
+                "0",
+                "N/A",
+            ],
+        ],
+    )
 
 
 def _run_cli(
@@ -159,6 +271,33 @@ def test_mssb_importer_requires_experimental_flag(tmp_path: Path) -> None:
     assert "experimental" in result.output
 
 
+def test_mssb_cli_end_to_end_balances_and_xsd(tmp_path: Path) -> None:
+    """Deterministic CLI end-to-end test checking in-year activity, balances, and XSD."""
+    inputs = tmp_path / "mssb"
+    inputs.mkdir()
+    _write_2025_fixture_reports(inputs)
+
+    result, output_pdf, output_xml = _run_cli(
+        str(inputs),
+        tmp_path,
+        tax_year=2025,
+        kursliste_dir=PROJECT_ROOT / "tests" / "samples" / "kursliste",
+        experimental=True,
+    )
+
+    assert result.exit_code == 0, f"CLI execution failed with stdout:\n{result.stdout}"
+    assert "MSSB import complete." in result.stdout
+    assert output_pdf.stat().st_size > 0
+
+    xml_doc = _validate_ech0196_xml(output_xml)
+
+    ns = "{http://www.ech.ch/xmlns/eCH-0196/2}"
+    tax_value = xml_doc.getroot().find(f".//{ns}security/{ns}taxValue")
+    assert tax_value is not None and tax_value.get("quantity") == "6"
+    cash = xml_doc.getroot().find(f".//{ns}bankAccount/{ns}taxValue")
+    assert cash is not None and cash.get("balance") == "680"
+
+
 @pytest.mark.parametrize("sample_dir", SAMPLE_DIRS)
 @pytest.mark.integration
 def test_mssb_export_end_to_end(sample_dir: str, tmp_path: Path) -> None:
@@ -181,20 +320,7 @@ def test_mssb_export_end_to_end(sample_dir: str, tmp_path: Path) -> None:
     assert output_pdf.exists() and output_pdf.stat().st_size > 0
     assert output_xml.exists()
 
-    specs_dir = PROJECT_ROOT / "specs"
-
-    class _LocalXsdResolver(ET.Resolver):
-        def resolve(self, url, pubid, context):
-            candidate = specs_dir / url.rsplit("/", 1)[-1] if url else None
-            if candidate is not None and candidate.exists():
-                return self.resolve_filename(str(candidate), context)
-            return None
-
-    xsd_parser = ET.XMLParser()
-    xsd_parser.resolvers.add(_LocalXsdResolver())
-    schema = ET.XMLSchema(ET.parse(str(specs_dir / "eCH-0196-2-2.xsd"), parser=xsd_parser))
-    xml_doc = ET.parse(str(output_xml))
-    assert schema.validate(xml_doc), f"XSD validation failed:\n{schema.error_log}"
+    xml_doc = _validate_ech0196_xml(output_xml)
 
     ns = "{http://www.ech.ch/xmlns/eCH-0196/2}"
     assert (
