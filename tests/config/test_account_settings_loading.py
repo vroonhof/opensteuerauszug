@@ -3,7 +3,7 @@
 import pytest
 
 from opensteuerauszug.config.loader import ConfigManager
-from opensteuerauszug.config.models import DegiroAccountSettings
+from opensteuerauszug.config.models import DegiroAccountSettings, MssbAccountSettings
 
 CONFIG_TEMPLATE = """
 [general]
@@ -35,7 +35,20 @@ def test_degiro_account_section_resolves_to_degiro_settings(tmp_path):
     assert settings.canton == "ZH"
 
 
-@pytest.mark.parametrize("broker", ["schwab", "ibkr", "fidelity", "degiro"])
+def test_mssb_account_section_resolves_to_mssb_settings(tmp_path):
+    """A [brokers.mssb.accounts.*] section resolves to MssbAccountSettings."""
+    manager = _config_manager(tmp_path, "mssb")
+
+    settings = manager.get_account_settings("mssb", "main")
+
+    assert settings.kind == "mssb"
+    assert isinstance(settings.settings, MssbAccountSettings)
+    assert settings.account_number == "12345678"
+    assert settings.full_name == "Max Muster"
+    assert settings.canton == "ZH"
+
+
+@pytest.mark.parametrize("broker", ["schwab", "ibkr", "fidelity", "degiro", "mssb"])
 def test_all_supported_brokers_load_their_accounts(tmp_path, broker):
     manager = _config_manager(tmp_path, broker)
 
@@ -47,5 +60,5 @@ def test_all_supported_brokers_load_their_accounts(tmp_path, broker):
 def test_unknown_broker_reports_the_supported_brokers(tmp_path):
     manager = _config_manager(tmp_path, "unsupported")
 
-    with pytest.raises(ValueError, match="degiro"):
+    with pytest.raises(ValueError, match="mssb"):
         manager.get_account_settings("unsupported", "main")
