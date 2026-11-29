@@ -391,8 +391,8 @@ class MssbImporter:
         if len(account_settings_list) > 1:
             raise ParsingError(
                 "Only one MSSB account is supported per run, but "
-                f"{len(account_settings_list)} are configured. Run the importer once per account "
-                "with --account."
+                f"{len(account_settings_list)} are configured. Use a separate --config file "
+                "with a single [brokers.mssb.accounts.*] section per account."
             )
         self.period_from = period_from
         self.period_to = period_to
@@ -637,16 +637,17 @@ class MssbImporter:
         return not any(isinstance(v, str) and v.strip() for v in row.values())
 
     def _process_release_row(self, source: _Source, row: dict) -> None:
-        plan = row[ReleaseColumn.PLAN]
+        plan = row[ReleaseColumn.PLAN].strip()
+        tx_type = row[ReleaseColumn.TYPE].strip()
 
-        if row[ReleaseColumn.TYPE] != "Release":
-            raise ParsingError(f"Unknown type: {row[ReleaseColumn.TYPE]}")
+        if tx_type != "Release":
+            raise ParsingError(f"Unknown type: {tx_type}")
 
-        status = row[ReleaseColumn.STATUS]
+        status = row[ReleaseColumn.STATUS].strip()
         if status not in {"Complete", "Staged"}:
             raise ParsingError(f"Unknown status: {status}")
 
-        price_raw = row[ReleaseColumn.PRICE]
+        price_raw = row[ReleaseColumn.PRICE].strip()
         if not price_raw:
             raise ParsingError("Price is empty")
 
@@ -663,9 +664,8 @@ class MssbImporter:
         )
         vested = _parse_decimal(row[ReleaseColumn.QUANTITY], ReleaseColumn.QUANTITY)
         price = _parse_decimal(price_raw, ReleaseColumn.PRICE)
-        net_cash = _parse_decimal(
-            row[ReleaseColumn.NET_CASH_PROCEEDS] or "0", ReleaseColumn.NET_CASH_PROCEEDS
-        )
+        net_cash_raw = row[ReleaseColumn.NET_CASH_PROCEEDS].strip()
+        net_cash = _parse_decimal(net_cash_raw or "0", ReleaseColumn.NET_CASH_PROCEEDS)
         date = _parse_date(row[ReleaseColumn.VEST_DATE], ReleaseColumn.VEST_DATE)
 
         if quantity <= 0:
@@ -677,9 +677,7 @@ class MssbImporter:
         if price <= 0:
             raise ParsingError(f"Expected a positive price, got {price}")
         if net_cash != Decimal(0):
-            raise ParsingError(
-                f"Non-zero Net Cash Proceeds: {row[ReleaseColumn.NET_CASH_PROCEEDS]}"
-            )
+            raise ParsingError(f"Non-zero Net Cash Proceeds: {net_cash_raw}")
 
         if status == "Staged":
             self._warn(
@@ -696,23 +694,24 @@ class MssbImporter:
                 quantity=quantity,
                 price=price,
                 price_is_usd=_is_usd(price_raw),
-                order_id=row[ReleaseColumn.ORDER_NUMBER] or None,
+                order_id=row[ReleaseColumn.ORDER_NUMBER].strip() or None,
                 group=source.group,
             )
         )
 
     def _process_withdrawal_row(self, source: _Source, row: dict) -> None:
-        plan = row[WithdrawalColumn.PLAN]
+        plan = row[WithdrawalColumn.PLAN].strip()
         # An empty type is a share transfer to another broker.
-        tx_type = row[WithdrawalColumn.TYPE]
+        tx_type = row[WithdrawalColumn.TYPE].strip()
 
         if tx_type not in {"Sale", ""}:
             raise ParsingError(f"Unknown type: {tx_type}")
 
-        if row[WithdrawalColumn.ORDER_STATUS] != "Complete":
-            raise ParsingError(f"Unknown status: {row[WithdrawalColumn.ORDER_STATUS]}")
+        order_status = row[WithdrawalColumn.ORDER_STATUS].strip()
+        if order_status != "Complete":
+            raise ParsingError(f"Unknown status: {order_status}")
 
-        price_raw = row[WithdrawalColumn.PRICE]
+        price_raw = row[WithdrawalColumn.PRICE].strip()
         if not price_raw:
             raise ParsingError("Price is empty")
 
@@ -776,7 +775,7 @@ class MssbImporter:
                 price=price,
                 amount=amount,
                 is_usd=_is_usd(price_raw),
-                order_id=row[WithdrawalColumn.ORDER_NUMBER] or None,
+                order_id=row[WithdrawalColumn.ORDER_NUMBER].strip() or None,
                 group=source.group,
             )
         )
@@ -1097,7 +1096,8 @@ class MssbImporter:
                 if as_of <= split.last_pre_split_date:
                     raise ParsingError(
                         f"{group.label} is as at {as_of}, before the {split.symbol} stock split "
-                        "on 15 July 2022; holdings before the split are not supported."
+                        f"on {split.last_pre_split_date}; holdings before the split are not "
+                        "supported."
                     )
             reference_date = self._snapshot_reference_date(as_of)
             if reference_date in snapshot_dates:
@@ -1261,10 +1261,8 @@ class MssbImporter:
 
         settings = self.account_settings_list[0] if self.account_settings_list else None
         if settings:
-            first_name, last_name = resolve_first_last_name(
-                full_name=getattr(settings, "full_name", None)
-            )
-            canton = parse_swiss_canton(getattr(settings, "canton", None))
+            first_name, last_name = resolve_first_last_name(full_name=settings.full_name)
+            canton = parse_swiss_canton(settings.canton)
             if canton:
                 statement.canton = canton
             client_obj = build_client(
@@ -1281,14 +1279,16 @@ class MssbImporter:
         self._resolve_holdings()
 
         for split in STOCK_SPLIT_INFO:
-            if self.period_from <= split.last_pre_split_date < self.period_to and any(
+            if self.period_from <= split.last_pre_split_date <= self.period_to and any(
                 p.symbol == split.symbol for p in self.processed_security_positions
             ):
                 self._warn(
-                    "The %s 20:1 stock split of July 2022 falls in this period. All %s "
+                    "The %s %s:1 stock split of %s falls in this period. All %s "
                     "quantities are shown in post-split shares and the split itself is not "
                     "listed as a mutation; check the result carefully.",
                     split.symbol,
+                    split.factor,
+                    split.last_pre_split_date.strftime("%B %Y"),
                     split.symbol,
                     identifier=split.symbol,
                 )
