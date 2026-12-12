@@ -331,7 +331,7 @@ See [docs/verify_existing.md](verify_existing.md) for instructions on verifying 
 
 While OpenSteuerAuszug aims to be comprehensive, there are certain limitations to be aware of:
 
-*   **Complex Financial Instruments**: At the moment the software supports simple equities (Shares and Funds) and cash holdings. Derivatives, fees, liabilities, bonds, currencies for investment and other complex investments including those 'Differenzbesteuerung' are not supported.
+*   **Complex Financial Instruments**: At the moment the software supports simple equities (Shares and Funds), cash holdings, and basic negative cash/margin balances with debit interest (reported as liabilities). Derivatives, fees, bonds, other complex liabilities, currencies for investment, and instruments requiring 'Differenzbesteuerung' are not supported.
 *   **Swiss Brokers or non-standard withholding**: Currently for import it targets the use cases the author has. US brokers, W8-BEN in place.
 *   **Corporate Actions**: While common corporate actions (e.g., stock splits, simple dividends) are generally handled, very complex or unusual ones (e.g., mergers with mixed cash/stock offers, spin-offs with non-standard terms) might not be interpreted correctly automatically and could require manual adjustments in your tax software.
 *   **Broker Data Quality**: The accuracy of the generated Steuerauszug heavily depends on the quality and completeness of the data provided by your bank/broker. If their export files are missing information or contain errors, OpenSteuerAuszug may not be able to compensate.
