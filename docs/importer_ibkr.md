@@ -54,12 +54,12 @@ The importer uses the `ibflex` library to parse the XML, this can be quite sensi
 6.  **Cash Transactions (`CashTransactions`)**:
     *   Details all cash movements including dividends, interest, fees.
     *   Critical fields per transaction: `dateTime` (or `tradeDate`), `description`, `amount`, `currency`, `conid` (if linked to a security), `isin`, `symbol`, `type` (e.g., "Dividends", "Withholding Tax", "Interest", "Fees", "Deposits/Withdrawals").
-    *   *Note: "Deposits/Withdrawals" are generally ignored. "Fees" and "BrokerInterestPaid" are logged but not currently used to populate specific cost/liability sections in the Steuerauszug.* "BrokerInterestReceived" is processed as income.
+    *   *Note: "Deposits/Withdrawals" are generally ignored. "BrokerInterestReceived" is processed as bank account interest income. "BrokerInterestPaid" debit interest entries (`<CURRENCY> DEBIT INT FOR ...`) are imported and moved into the liabilities (`listOfLiabilities` / Schuldzinsen) section — not netted against credit interest. Other "BrokerInterestPaid" entries (such as negative credit interest charged on positive cash balances or short-stock borrow fees) as well as "Fees"/"AdvisorFees" are logged and ignored.*
 
 7.  **Cash Report (`CashReport`)**:
     *   Summarizes cash balances for each currency held.
     *   Critical fields per currency entry: `currency` (code), `endingCash` (or `balance` if `reportDate` aligns with period end).
-    *   *Note: Entries for "BASE_SUMMARY" currency are ignored.*
+    *   *Note: Entries for "BASE_SUMMARY" currency are ignored. Negative year-end currency balances are converted into liabilities (`listOfLiabilities` / Schulden).*
 
 4.  **Save and Run the Query**:
     *   Save your Flex Query configuration.
