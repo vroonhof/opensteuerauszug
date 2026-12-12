@@ -316,13 +316,16 @@ def test_sale_reduces_position_and_credits_cash(tmp_path: Path, importer_setting
     )
     statement = importer.import_dir(str(tmp_path))
 
+    assert statement.listOfSecurities is not None
     position = statement.listOfSecurities.depot[0].security[0]
     sale = [s for s in position.stock if s.mutation and s.name == "Sale"][0]
     assert sale.quantity == Decimal("-4")
     assert sale.unitPrice == Decimal("110.00")
     assert _balances(position)[datetime.date(2024, 1, 1)] == Decimal("6")
 
+    assert statement.listOfBankAccounts is not None
     account = statement.listOfBankAccounts.bankAccount[0]
+    assert account.taxValue is not None
     assert account.taxValue.balance == Decimal("439.95")
 
 
@@ -382,6 +385,7 @@ def test_withdrawal_before_split_is_adjusted(tmp_path: Path, importer_settings) 
     )
     statement = importer.import_dir(str(tmp_path))
 
+    assert statement.listOfSecurities is not None
     position = statement.listOfSecurities.depot[0].security[0]
     sales = {s.referenceDate: s for s in position.stock if s.mutation and s.name == "Sale"}
     assert sales[datetime.date(2022, 7, 1)].quantity == Decimal("-40")
@@ -449,6 +453,7 @@ def test_opening_balance_inferred_when_export_starts_mid_history(
     )
     statement = importer.import_dir(str(tmp_path))
 
+    assert statement.listOfSecurities is not None
     position = statement.listOfSecurities.depot[0].security[0]
     balances = _balances(position)
     assert balances[datetime.date(2025, 1, 1)] == Decimal("100")
@@ -473,6 +478,7 @@ def test_sample_export(year: int, opening: Decimal, closing: Decimal, importer_s
     )
     statement = importer.import_dir(str(sample_dir))
 
+    assert statement.listOfSecurities is not None
     position = statement.listOfSecurities.depot[0].security[0]
     balances = _balances(position)
     # A zero opening balance is left out of the statement.
@@ -634,12 +640,16 @@ def test_stock_statement_gives_usd_prices_and_report_fx(tmp_path: Path, importer
     )
     statement = importer.import_dir(str(tmp_path))
 
+    assert statement.listOfSecurities is not None
     position = statement.listOfSecurities.depot[0].security[0]
     prices = {(s.referenceDate, s.name): s.unitPrice for s in position.stock if s.mutation}
     assert prices[(datetime.date(2025, 1, 25), "Release")] == Decimal("200.00")
     assert prices[(datetime.date(2025, 2, 25), "Release")] == Decimal("180.00")
     assert prices[(datetime.date(2025, 3, 3), "Sale")] == Decimal("170")
-    assert statement.listOfBankAccounts.bankAccount[0].taxValue.balance == Decimal("850")
+    assert statement.listOfBankAccounts is not None
+    account = statement.listOfBankAccounts.bankAccount[0]
+    assert account.taxValue is not None
+    assert account.taxValue.balance == Decimal("850")
 
 
 def test_non_usd_sale_without_stock_statement_fails(tmp_path: Path, importer_settings) -> None:
@@ -685,6 +695,7 @@ def test_stock_statement_without_releases_report(tmp_path: Path, importer_settin
     )
     statement = importer.import_dir(str(tmp_path))
 
+    assert statement.listOfSecurities is not None
     position = statement.listOfSecurities.depot[0].security[0]
     assert position.symbol == "GOOG"
     mutations = [s for s in position.stock if s.mutation]
@@ -735,12 +746,16 @@ def test_holdings_report_sets_opening_positions_and_cash(tmp_path: Path, importe
     )
     statement = importer.import_dir(str(tmp_path))
 
+    assert statement.listOfSecurities is not None
     securities = {s.symbol: s for s in statement.listOfSecurities.depot[0].security}
     assert _balances(securities["GOOG"])[datetime.date(2025, 1, 1)] == Decimal("120")
     assert _balances(securities["GOOG"])[datetime.date(2026, 1, 1)] == Decimal("25")
     assert _balances(securities["GOOGL"])[datetime.date(2025, 1, 1)] == Decimal("0.82")
     assert _balances(securities["GOOGL"])[datetime.date(2026, 1, 1)] == Decimal("0.82")
-    assert statement.listOfBankAccounts.bankAccount[0].taxValue.balance == Decimal("72.50")
+    assert statement.listOfBankAccounts is not None
+    account = statement.listOfBankAccounts.bankAccount[0]
+    assert account.taxValue is not None
+    assert account.taxValue.balance == Decimal("72.50")
 
 
 def test_holdings_report_rejected_when_quotes_do_not_match(
@@ -846,13 +861,17 @@ def test_zipped_reports_with_start_and_end_holdings(tmp_path: Path, importer_set
     )
     statement = importer.import_dir(str(inputs))
 
+    assert statement.listOfSecurities is not None
     position = statement.listOfSecurities.depot[0].security[0]
     balances = _balances(position)
     assert balances[datetime.date(2025, 1, 1)] == Decimal("120")
     assert balances[datetime.date(2026, 1, 1)] == Decimal("25")
     assert datetime.date(2025, 1, 2) not in balances
     # Year-end cash comes straight from the end-of-year holdings.
-    assert statement.listOfBankAccounts.bankAccount[0].taxValue.balance == Decimal("80")
+    assert statement.listOfBankAccounts is not None
+    account = statement.listOfBankAccounts.bankAccount[0]
+    assert account.taxValue is not None
+    assert account.taxValue.balance == Decimal("80")
 
 
 def test_only_end_of_year_holdings_infers_opening(tmp_path: Path, importer_settings) -> None:
@@ -864,11 +883,15 @@ def test_only_end_of_year_holdings_infers_opening(tmp_path: Path, importer_setti
     )
     statement = importer.import_dir(str(inputs))
 
+    assert statement.listOfSecurities is not None
     position = statement.listOfSecurities.depot[0].security[0]
     balances = _balances(position)
     assert balances[datetime.date(2025, 1, 1)] == Decimal("120")
     assert balances[datetime.date(2026, 1, 1)] == Decimal("25")
-    assert statement.listOfBankAccounts.bankAccount[0].taxValue.balance == Decimal("80")
+    assert statement.listOfBankAccounts is not None
+    account = statement.listOfBankAccounts.bankAccount[0]
+    assert account.taxValue is not None
+    assert account.taxValue.balance == Decimal("80")
 
 
 def test_inconsistent_snapshots_are_reported(tmp_path: Path, importer_settings, caplog) -> None:
@@ -927,6 +950,7 @@ def test_unrecognised_and_duplicate_reports_are_skipped(tmp_path: Path, importer
     )
     statement = importer.import_dir(str(tmp_path))
 
+    assert statement.listOfSecurities is not None
     assert len(statement.listOfSecurities.depot[0].security) == 1
 
 
@@ -955,10 +979,14 @@ def test_extracted_holdings_in_sub_folders(tmp_path: Path, importer_settings) ->
 
     statement = _import(tmp_path, importer_settings)
 
+    assert statement.listOfSecurities is not None
     balances = _balances(statement.listOfSecurities.depot[0].security[0])
     assert balances[datetime.date(2025, 1, 1)] == Decimal("120")
     assert balances[datetime.date(2026, 1, 1)] == Decimal("25")
-    assert statement.listOfBankAccounts.bankAccount[0].taxValue.balance == Decimal("80")
+    assert statement.listOfBankAccounts is not None
+    account = statement.listOfBankAccounts.bankAccount[0]
+    assert account.taxValue is not None
+    assert account.taxValue.balance == Decimal("80")
 
 
 def test_activity_report_provided_twice_is_rejected(tmp_path: Path, importer_settings) -> None:
@@ -1083,7 +1111,10 @@ def test_snapshot_without_cash_line_means_no_cash(tmp_path: Path, importer_setti
 
     statement = _import(inputs, importer_settings)
 
-    assert statement.listOfBankAccounts.bankAccount[0].taxValue.balance == Decimal("0")
+    assert statement.listOfBankAccounts is not None
+    account = statement.listOfBankAccounts.bankAccount[0]
+    assert account.taxValue is not None
+    assert account.taxValue.balance == Decimal("0")
     assert any("cash shrank by 50" in w for w in _warnings(statement))
 
 
@@ -1104,7 +1135,10 @@ def test_cash_withdrawal_uses_quantity_and_flags_fees(tmp_path: Path, importer_s
 
     statement = _import(tmp_path, importer_settings)
 
-    assert statement.listOfBankAccounts.bankAccount[0].taxValue.balance == Decimal("0")
+    assert statement.listOfBankAccounts is not None
+    account = statement.listOfBankAccounts.bankAccount[0]
+    assert account.taxValue is not None
+    assert account.taxValue.balance == Decimal("0")
     assert any("probably a fee" in w for w in _warnings(statement))
 
 
@@ -1138,8 +1172,9 @@ def test_sale_and_transfer_on_the_same_day_stay_apart(tmp_path: Path, importer_s
 
     statement = _import(tmp_path, importer_settings)
 
+    assert statement.listOfSecurities is not None
     position = statement.listOfSecurities.depot[0].security[0]
-    names = sorted(s.name for s in position.stock if s.mutation and s.quantity < 0)
+    names = sorted(s.name or "" for s in position.stock if s.mutation and s.quantity < 0)
     assert names == ["Sale", "Transfer Out"]
 
 
@@ -1214,6 +1249,7 @@ def test_sale_settling_after_year_end_is_unsettled(tmp_path: Path, importer_sett
         "MSSB-TEST-USD": Decimal("300"),
         "MSSB-TEST-USD-UNSETTLED": Decimal("600"),
     }
+    assert statement.listOfSecurities is not None
     position = statement.listOfSecurities.depot[0].security[0]
     assert _balances(position)[datetime.date(2026, 1, 1)] == Decimal("27")
 
