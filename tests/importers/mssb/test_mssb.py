@@ -1299,3 +1299,78 @@ def test_unknown_plan_error_says_how_to_report_it(tmp_path: Path, importer_setti
     _write_csv(tmp_path / RELEASES_REPORT_FILENAME, [COLUMNS_RELEASE, row])
     with pytest.raises(ParsingError, match="Unknown plan: 'RSU Acme'.*report this"):
         _import(tmp_path, importer_settings)
+
+
+def test_padded_csv_fields_are_stripped_and_match_stock_statement_purno(
+    tmp_path: Path, importer_settings
+) -> None:
+    release_row = [
+        " 25-Jan-2025 ",
+        " RB1 ",
+        " GSU Class C ",
+        " Release ",
+        " Complete ",
+        " 160.00 ",
+        " 10 ",
+        "  ",
+        " 5 ",
+        " Fractional Shares ",
+    ]
+    withdrawal_row = [
+        " 10-Feb-2025 ",
+        " S-1 ",
+        " GSU Class C ",
+        " Sale ",
+        " Complete ",
+        " 168.00 ",
+        " -2 ",
+        " 336.00 ",
+        " 0 ",
+        " N/A ",
+    ]
+    _write_csv(tmp_path / RELEASES_REPORT_FILENAME, [COLUMNS_RELEASE, release_row])
+    _write_csv(tmp_path / WITHDRAWALS_REPORT_FILENAME, [COLUMNS_WITHDRAWAL, withdrawal_row])
+    _write_stock_statement(tmp_path, [("RB1", "25-Jan-2025", "10", "5", "$200.00")])
+
+    statement = _import(tmp_path, importer_settings)
+
+    assert statement.listOfSecurities is not None
+    position = statement.listOfSecurities.depot[0].security[0]
+    mutations = {(s.referenceDate, s.name): s for s in position.stock if s.mutation}
+    assert mutations[(datetime.date(2025, 1, 25), "Release")].orderId == "RB1"
+    assert mutations[(datetime.date(2025, 1, 25), "Release")].unitPrice == Decimal("200.00")
+    assert mutations[(datetime.date(2025, 2, 10), "Sale")].orderId == "S-1"
+    assert mutations[(datetime.date(2025, 2, 10), "Sale")].unitPrice == Decimal("210")
+
+
+def test_split_warning_emitted_when_period_ends_on_split_date(
+    tmp_path: Path, importer_settings
+) -> None:
+    _write_csv(
+        tmp_path / RELEASES_REPORT_FILENAME,
+        [COLUMNS_RELEASE, _release_row("25-Mar-2022", "RB1", "$140.00", "20")],
+    )
+    importer = MssbImporter(
+        datetime.date(2022, 1, 1), datetime.date(2022, 7, 15), importer_settings
+    )
+    statement = importer.import_dir(str(tmp_path))
+
+    assert any("20:1 stock split of July 2022" in w for w in _warnings(statement))
+
+
+def test_more_than_one_account_error_points_to_config_flag() -> None:
+    settings = [
+        MssbAccountSettings(
+            account_number=f"MSSB-{i}",
+            broker_name="mssb",
+            account_name_alias=f"a{i}",
+            full_name="Test User",
+        )
+        for i in range(2)
+    ]
+    with pytest.raises(ParsingError) as exc_info:
+        MssbImporter(datetime.date(2025, 1, 1), datetime.date(2025, 12, 31), settings)
+
+    message = str(exc_info.value)
+    assert "--config" in message
+    assert "--account" not in message
