@@ -255,6 +255,44 @@ class TestMinimalTaxValueCalculatorHandlers:
             "0"
         )  # Type B not applicable
 
+    def test_type_a_interest_reported_without_withholding_is_revenue_b_without_claim(
+        self, minimal_tax_value_calculator_fill: MinimalTaxValueCalculator
+    ):
+        calculator = MinimalTaxValueCalculator(
+            mode=CalculationMode.OVERWRITE,
+            exchange_rate_provider=minimal_tax_value_calculator_fill.exchange_rate_provider,
+        )
+        calculator._current_account_is_type_A = True
+        bap = BankAccountPayment(
+            amount=Decimal("150"),
+            amountCurrency="CHF",
+            paymentDate=date(2023, 12, 31),
+            withHoldingTaxClaim=Decimal("0"),
+        )
+        calculator._handle_BankAccountPayment(bap, "bap")
+        assert bap.grossRevenueA == Decimal("0")
+        assert bap.grossRevenueB == Decimal("150")
+        assert bap.withHoldingTaxClaim == Decimal("0")
+
+    def test_type_a_interest_reported_with_withholding_keeps_the_35_percent_claim(
+        self, minimal_tax_value_calculator_fill: MinimalTaxValueCalculator
+    ):
+        calculator = MinimalTaxValueCalculator(
+            mode=CalculationMode.OVERWRITE,
+            exchange_rate_provider=minimal_tax_value_calculator_fill.exchange_rate_provider,
+        )
+        calculator._current_account_is_type_A = True
+        bap = BankAccountPayment(
+            amount=Decimal("1000"),
+            amountCurrency="CHF",
+            paymentDate=date(2023, 12, 31),
+            withHoldingTaxClaim=Decimal("350"),
+        )
+        calculator._handle_BankAccountPayment(bap, "bap")
+        assert bap.grossRevenueA == Decimal("1000")
+        assert bap.grossRevenueB == Decimal("0")
+        assert bap.withHoldingTaxClaim == Decimal("350.00")
+
     def test_handle_bank_account_payment_type_unknown_error(
         self, minimal_tax_value_calculator_fill: MinimalTaxValueCalculator
     ):
