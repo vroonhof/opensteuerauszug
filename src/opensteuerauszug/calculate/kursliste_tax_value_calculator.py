@@ -203,6 +203,8 @@ class KurslisteTaxValueCalculator(MinimalTaxValueCalculator):
             kl_sec = accessor.get_security_by_valor(int(security.valorNumber))
         if not kl_sec and security.isin:
             kl_sec = accessor.get_security_by_isin(security.isin)
+        if not kl_sec and security.securityCategory == "CURRNOTE" and security.symbol:
+            kl_sec = accessor.get_token_by_symbol(security.symbol)
 
         if kl_sec:
             logger.debug(
