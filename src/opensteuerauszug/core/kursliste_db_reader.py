@@ -247,6 +247,28 @@ class KurslisteDBReader:
                 securities.append(sec)
         return securities
 
+    def find_tokens_by_symbol(self, symbol: str, tax_year: int) -> List[Security]:
+        """
+        Finds crypto tokens (CURRNOTE.TOKEN) whose securityAppendix (the ticker) is the
+        symbol. Tokens have no ISIN, so the ticker is the only key a broker export shares.
+        """
+        query = """
+            SELECT security_object_blob, security_type_identifier
+            FROM securities
+            WHERE security_type_identifier = ? AND tax_year = ?
+        """
+        rows = self._execute_query_fetchall(
+            query, (SecurityTypeESTV.CURRNOTE_TOKEN.value, tax_year)
+        )
+        tokens = []
+        for row in rows:
+            sec = self._deserialize_security(
+                row["security_object_blob"], row["security_type_identifier"]
+            )
+            if sec and sec.securityAppendix == symbol:
+                tokens.append(sec)
+        return tokens
+
     def find_security_by_isin(self, isin: str, tax_year: int) -> Optional[Security]:
         """
         Finds a single security by its ISIN and tax year.

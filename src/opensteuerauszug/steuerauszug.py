@@ -13,6 +13,7 @@ from .config.models import (
     FidelityAccountSettings,
     DegiroAccountSettings,
     MssbAccountSettings,
+    SwissquoteAccountSettings,
 )
 from .render.translations import DEFAULT_LANGUAGE
 from .core.identifier_loader import SecurityIdentifierMapLoader
@@ -69,6 +70,7 @@ class ImporterType(str, Enum):
     FIDELITY = "fidelity"
     DEGIRO = "degiro"
     MSSB = "mssb"
+    SWISSQUOTE = "swissquote"
     NONE = "none"
 
 
@@ -315,6 +317,7 @@ def process(
     all_ibkr_account_settings_models: List[IbkrAccountSettings] = []
     all_degiro_account_settings_models: List[DegiroAccountSettings] = []
     all_mssb_account_settings_models: List[MssbAccountSettings] = []
+    all_swissquote_account_settings_models: List[SwissquoteAccountSettings] = []
     effective_config_file = resolve_config_file(config_file)
     config_manager = ConfigManager(config_file_path=str(effective_config_file))
 
@@ -360,6 +363,8 @@ def process(
         target_broker_kind_for_config_loading = "degiro"
     elif importer_type == ImporterType.MSSB:
         target_broker_kind_for_config_loading = "mssb"
+    elif importer_type == ImporterType.SWISSQUOTE:
+        target_broker_kind_for_config_loading = "swissquote"
     elif broker_name:
         target_broker_kind_for_config_loading = broker_name.lower()
         print(
@@ -403,6 +408,10 @@ def process(
                 elif acc_settings.kind == "mssb":
                     all_mssb_account_settings_models.append(
                         cast(MssbAccountSettings, acc_settings.settings)
+                    )
+                elif acc_settings.kind == "swissquote":
+                    all_swissquote_account_settings_models.append(
+                        cast(SwissquoteAccountSettings, acc_settings.settings)
                     )
                 else:
                     print(
@@ -452,6 +461,11 @@ def process(
             if all_mssb_account_settings_models:
                 print(
                     f"Successfully loaded {len(all_mssb_account_settings_models)} MSSB account(s)."
+                )
+            if all_swissquote_account_settings_models:
+                print(
+                    f"Successfully loaded {len(all_swissquote_account_settings_models)} "
+                    "Swissquote account(s)."
                 )
 
         except ValueError as e:
@@ -684,6 +698,27 @@ def process(
                 )
                 statement = mssb_importer.import_dir(str(input_file))
                 print("MSSB import complete.")
+
+            elif importer_type == ImporterType.SWISSQUOTE:
+                if not parsed_period_from or not parsed_period_to:
+                    raise typer.BadParameter(
+                        "--period-from and --period-to (or --tax-year) are required for the "
+                        "Swissquote importer."
+                    )
+                print(
+                    f"Initializing SwissquoteImporter with "
+                    f"{len(all_swissquote_account_settings_models)} Swissquote account "
+                    "configuration(s)."
+                )
+                from .importers.swissquote.swissquote_importer import SwissquoteImporter
+
+                swissquote_importer = SwissquoteImporter(
+                    period_from=parsed_period_from,
+                    period_to=parsed_period_to,
+                    account_settings_list=all_swissquote_account_settings_models,
+                )
+                statement = swissquote_importer.import_path(str(input_file))
+                print("Swissquote import complete.")
 
             elif importer_type == ImporterType.NONE and not raw_import:
                 print(

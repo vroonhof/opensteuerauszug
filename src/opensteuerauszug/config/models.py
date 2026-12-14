@@ -116,6 +116,12 @@ class MssbAccountSettings(AccountSettingsBase):
     pass
 
 
+class SwissquoteAccountSettings(AccountSettingsBase):
+    '''Specific configuration settings for a Swissquote account.'''
+
+    pass
+
+
 class CalculateSettings(BaseModel):
     """Settings for the calculation process."""
 
@@ -138,6 +144,7 @@ SpecificAccountSettingsUnion = Union[
     FidelityAccountSettings,
     DegiroAccountSettings,
     MssbAccountSettings,
+    SwissquoteAccountSettings,
 ]
 
 
@@ -149,7 +156,7 @@ class ConcreteAccountSettings(BaseModel):
     or other specific types in the future.
     '''
 
-    kind: Literal["schwab", "ibkr", "fidelity", "degiro", "mssb"]
+    kind: Literal["schwab", "ibkr", "fidelity", "degiro", "mssb", "swissquote"]
     settings: SpecificAccountSettingsUnion
 
     # Delegate attribute access to the underlying specific settings model

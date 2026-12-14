@@ -160,11 +160,19 @@ class MinimalTaxValueCalculator(BaseCalculator):
             gross_revenue_a = Decimal(0)
             gross_revenue_b = Decimal(0)
             withholding_tax = Decimal(0)
+            # A claim of 0 set by the importer means the bank withheld no VST (revenue B).
+            reported_no_withholding = (
+                self.mode != CalculationMode.VERIFY
+                and ba_payment.withHoldingTaxClaim is not None
+                and ba_payment.withHoldingTaxClaim == 0
+            )
 
             if (
                 chf_revenue is not None and chf_revenue > 0
             ):  # Only process if there's actual revenue
-                if self._current_account_is_type_A is True:
+                if self._current_account_is_type_A is True and reported_no_withholding:
+                    gross_revenue_b = chf_revenue
+                elif self._current_account_is_type_A is True:
                     gross_revenue_a = chf_revenue
                     # Calculate and set withholding tax for Type A revenue
                     withholding_tax = (chf_revenue * WITHHOLDING_TAX_RATE).quantize(
