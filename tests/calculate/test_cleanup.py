@@ -3398,3 +3398,156 @@ class TestCleanupCalculatorNegativeBalanceWarnings:
             calculator.calculate(statement)
 
         assert "Negative balance" not in caplog.text
+
+
+class TestCleanupCalculatorPeriodFilteringAndDeduplication:
+    """Anonymized regression tests for multi-year period filtering and opening balance dedup."""
+
+    def _build_statement(self, securities, period_from, period_to):
+        return TaxStatement(
+            id="test-filter-stmt",
+            creationDate=datetime(period_to.year, 12, 31),
+            taxPeriod=period_to.year,
+            periodFrom=period_from,
+            periodTo=period_to,
+            country="CH",
+            canton="ZH",
+            minorVersion=22,
+            client=[Client(clientNumber=ClientNumber("9876-5432"))],
+            institution=Institution(lei=LEIType("TESTLEI1234500000000")),
+            listOfSecurities=ListOfSecurities(
+                depot=[Depot(depotNumber=DepotNumber("9876-5432"), security=securities)]
+            ),
+        )
+
+    def test_post_period_security_with_payments_is_pruned_without_error(self):
+        """A security first purchased in 2026 (with 2026 dividends having quantity=None)
+        must not crash when filtering to 2025, should be pruned, and its unmapped-symbol
+        warning should be removed."""
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+
+        post_period_sec = Security(
+            positionId=1,
+            country="US",
+            currency="USD",
+            quotationType="PIECE",
+            securityCategory="SHARE",
+            securityName="FUTURE CORP (FUTR)",
+            symbol="FUTR",
+            stock=[
+                create_security_stock(date(2026, 1, 1), Decimal("0"), mutation=False),
+                create_security_stock(date(2026, 6, 15), Decimal("15"), mutation=True, name="Buy"),
+                create_security_stock(date(2026, 12, 17), Decimal("15"), mutation=False),
+            ],
+            payment=[
+                SecurityPayment(
+                    paymentDate=date(2026, 9, 25),
+                    quotationType="PIECE",
+                    quantity=None,
+                    amountCurrency="USD",
+                    amount=Decimal("5.00"),
+                    name="Cash Dividend",
+                    grossRevenueB=Decimal("5.00"),
+                )
+            ],
+        )
+        in_period_sec = Security(
+            positionId=2,
+            country="US",
+            currency="USD",
+            quotationType="PIECE",
+            securityCategory="SHARE",
+            securityName="ACME CORP (ACME)",
+            isin=ISINType("US0000000001"),
+            stock=[
+                create_security_stock(date(2025, 1, 1), Decimal("10"), mutation=False),
+                create_security_stock(date(2026, 1, 1), Decimal("10"), mutation=False),
+            ],
+        )
+        statement = self._build_statement([post_period_sec, in_period_sec], period_from, period_to)
+        calculator = CleanupCalculator(
+            period_from, period_to, "SchwabImporter", enable_filtering=True
+        )
+
+        result = calculator.calculate(statement)
+
+        remaining = result.listOfSecurities.depot[0].security
+        assert [s.securityName for s in remaining] == ["ACME CORP (ACME)"]
+        assert not any(w.identifier == "FUTR" for w in result.critical_warnings)
+
+    def test_prior_year_sold_security_with_in_period_payment_kept(self):
+        """A security sold in Dec 2024 after ex-date that receives a Jan 2025 dividend
+        (with quantity=None and only zero balances in 2026) must not crash or be pruned."""
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+
+        sold_sec = Security(
+            positionId=1,
+            country="US",
+            currency="USD",
+            quotationType="PIECE",
+            securityCategory="SHARE",
+            securityName="PRIOR SOLD INC (SOLD)",
+            isin=ISINType("US0000000002"),
+            stock=[
+                create_security_stock(date(2026, 1, 1), Decimal("0"), mutation=False),
+                create_security_stock(date(2026, 12, 17), Decimal("0"), mutation=False),
+            ],
+            payment=[
+                SecurityPayment(
+                    paymentDate=date(2025, 1, 15),
+                    quotationType="PIECE",
+                    quantity=None,
+                    amountCurrency="USD",
+                    amount=Decimal("25.00"),
+                    name="Qualified Dividend",
+                    grossRevenueB=Decimal("25.00"),
+                )
+            ],
+        )
+        statement = self._build_statement([sold_sec], period_from, period_to)
+        calculator = CleanupCalculator(
+            period_from, period_to, "SchwabImporter", enable_filtering=True
+        )
+
+        result = calculator.calculate(statement)
+
+        remaining = result.listOfSecurities.depot[0].security
+        assert len(remaining) == 1
+        assert remaining[0].securityName == "PRIOR SOLD INC (SOLD)"
+        assert len(remaining[0].payment) == 1
+        assert remaining[0].payment[0].quantity == Decimal("0")
+
+    def test_deduplicate_identical_opening_balances(self):
+        """Identical opening balance entries on period_from (e.g. Q4 closing + Q1 opening)
+        are deduplicated to a single opening Saldo row."""
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+
+        sec = Security(
+            positionId=1,
+            country="US",
+            currency="USD",
+            quotationType="PIECE",
+            securityCategory="SHARE",
+            securityName="ACME",
+            isin=ISINType("US0000000001"),
+            stock=[
+                create_security_stock(date(2025, 1, 1), Decimal("50"), mutation=False),
+                create_security_stock(date(2025, 1, 1), Decimal("50"), mutation=False),
+                create_security_stock(date(2026, 1, 1), Decimal("50"), mutation=False),
+            ],
+        )
+        statement = self._build_statement([sec], period_from, period_to)
+        calculator = CleanupCalculator(
+            period_from, period_to, "SchwabImporter", enable_filtering=True
+        )
+
+        result = calculator.calculate(statement)
+
+        stocks = result.listOfSecurities.depot[0].security[0].stock
+        opening = [s for s in stocks if not s.mutation]
+        assert len(opening) == 1
+        assert opening[0].referenceDate == date(2025, 1, 1)
+        assert opening[0].quantity == Decimal("50")

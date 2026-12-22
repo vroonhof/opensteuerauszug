@@ -558,6 +558,7 @@ class CleanupCalculator:
             for depot_idx, depot in enumerate(statement.listOfSecurities.depot):
                 depot_id = depot.depotNumber or f"Depot_{depot_idx+1}"
                 if depot.security:
+                    pruned_candidates: set[int] = set()
                     for sec_idx, security in enumerate(depot.security):
                         security_id_parts = [
                             security.isin,
@@ -688,6 +689,7 @@ class CleanupCalculator:
                                 # could have used bisect
                                 if self.period_from and self.period_to:
                                     newly_filtered_stocks = []
+                                    seen_opening_balances = set()
                                     for s_event in security.stock:
                                         keep_event = False
                                         if s_event.mutation:  # It's a transaction/mutation
@@ -701,7 +703,14 @@ class CleanupCalculator:
                                         else:  # It's a balance (not a mutation)
                                             # Keep balances only if they are at the start of the period
                                             if s_event.referenceDate == self.period_from:
-                                                keep_event = True
+                                                bal_key = (
+                                                    s_event.referenceDate,
+                                                    s_event.quantity,
+                                                    s_event.balanceCurrency,
+                                                )
+                                                if bal_key not in seen_opening_balances:
+                                                    seen_opening_balances.add(bal_key)
+                                                    keep_event = True
 
                                         if keep_event:
                                             newly_filtered_stocks.append(s_event)
@@ -720,22 +729,11 @@ class CleanupCalculator:
                                     )
                             # No log if filtering is disabled globally
 
+                        original_sec_payment_count = (
+                            len(security.payment) if security.payment else 0
+                        )
                         # Process Security Payments for the current security
                         if security.payment:
-                            payments_needing_qty_update = any(
-                                p.quantity is None for p in security.payment
-                            )
-
-                            if payments_needing_qty_update and not security.stock:
-                                # security_display_id and depot_id are defined above
-                                raise ValueError(
-                                    f"Missing stock data (Security.stock is None or empty) for security '{security_display_id}' "
-                                    f"(Depot: {depot_id}, ISIN: {security.isin or 'N/A'}, Valor: {security.valorNumber or 'N/A'}) "
-                                    f"which has payments requiring quantity calculation. Cannot proceed."
-                                )
-
-                            original_sec_payment_count = len(security.payment)
-
                             # Sort security payments (silently)
                             security.payment = sort_security_payments(security.payment)
 
@@ -760,12 +758,22 @@ class CleanupCalculator:
                                         f"  Security {pos_id}: Security payment filtering skipped (tax period not fully defined)."
                                     )
 
+                            payments_needing_qty_update = any(
+                                p.quantity is None for p in security.payment
+                            )
+
+                            if payments_needing_qty_update and not full_stock_history:
+                                # security_display_id and depot_id are defined above
+                                raise ValueError(
+                                    f"Missing stock data (Security.stock is None or empty) for security '{security_display_id}' "
+                                    f"(Depot: {depot_id}, ISIN: {security.isin or 'N/A'}, Valor: {security.valorNumber or 'N/A'}) "
+                                    f"which has payments requiring quantity calculation. Cannot proceed."
+                                )
+
                             # --- Calculate SecurityPayment.quantity where it is missing (None) ---
-                            # This block is now only entered if security.stock is guaranteed to be non-empty (due to the check above)
+                            # This block is now only entered if full_stock_history is guaranteed to be non-empty (due to the check above)
                             # OR if no payments needed update in the first place.
-                            if (
-                                payments_needing_qty_update and security.stock
-                            ):  # security.stock check is technically redundant here but safe
+                            if payments_needing_qty_update and full_stock_history:
                                 reconciler = PositionReconciler(
                                     full_stock_history, identifier=f"{pos_id}-payment-qty-reconcile"
                                 )
@@ -815,6 +823,45 @@ class CleanupCalculator:
                             # is now handled by the ValueError raised before this loop.
                             # If payments_needing_qty_update is False, this loop isn't problematic even if security.stock is empty.
                             # --- End Calculate SecurityPayment.quantity ---
+
+                        if (
+                            self.enable_filtering
+                            and self.period_from
+                            and self.period_to
+                            and (bool(full_stock_history) or original_sec_payment_count > 0)
+                            and security.taxValue is None
+                            and not security.stock
+                            and not security.payment
+                        ):
+                            pruned_candidates.add(sec_idx)
+
+                    # Prune securities whose entire stock/payment history fell outside
+                    # the filtered tax period (e.g. first purchased after period_to).
+                    if pruned_candidates:
+                        kept_securities = []
+                        pruned_symbols = set()
+                        for sec_idx, security in enumerate(depot.security):
+                            if sec_idx in pruned_candidates:
+                                if security.symbol:
+                                    pruned_symbols.add(security.symbol)
+                                self.modified_fields.append(
+                                    f"{depot_id}/{security.symbol or security.securityName} (pruned empty)"
+                                )
+                                logger.debug(
+                                    f"  Depot {depot_id}: Pruned zero-activity security '{security.securityName}' outside period [{self.period_from} - {self.period_to}]."
+                                )
+                            else:
+                                kept_securities.append(security)
+                        depot.security = kept_securities
+                        if pruned_symbols and statement.critical_warnings:
+                            statement.critical_warnings = [
+                                w
+                                for w in statement.critical_warnings
+                                if not (
+                                    w.category == CriticalWarningCategory.UNMAPPED_SYMBOL
+                                    and w.identifier in pruned_symbols
+                                )
+                            ]
         else:
             logger.info("No securities accounts found to process.")
 
