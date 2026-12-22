@@ -997,3 +997,14 @@ class TestFormatUidForFooter:
 
         result = format_uid_for_footer(uid)
         assert result == "CHE-000.000.000 MWST"
+
+
+def test_extract_client_info_deduplicates_joint_portfolio_number(sample_tax_statement):
+    """Joint account holders sharing one clientNumber should not repeat the portfolio ID."""
+    sample_tax_statement.client = [
+        Client(clientNumber=ClientNumber("9876-5432"), firstName="Alice", lastName="Example"),
+        Client(clientNumber=ClientNumber("9876-5432"), firstName="Bob", lastName="Example"),
+    ]
+    info = render.extract_client_info(sample_tax_statement)
+    assert info["names"] == ["Alice Example", "Bob Example"]
+    assert info["portfolio"] == "9876-5432"

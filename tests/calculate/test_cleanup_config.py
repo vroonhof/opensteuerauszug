@@ -328,3 +328,73 @@ class TestCleanupCalculatorConfig:
         assert "Canton is not set" in str(exc_info.value)
         assert "config.toml" in str(exc_info.value)
         assert "importer data" in str(exc_info.value)
+
+    def test_joint_full_name_expands_unnamed_client_into_multiple_clients(self):
+        """Joint 'A & B' full_name expands a single unnamed client into separate <client> entries
+        so each person's lastName stays within the eCH-0196 30-char maxLength limit."""
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+        config_settings = GeneralSettings(
+            canton='ZH',
+            full_name='Alice Example-Longname & Bob Example-Longname',
+        )
+
+        statement = TaxStatement(
+            id="test-joint-id",
+            creationDate=datetime(2025, 12, 31),
+            taxPeriod=2025,
+            periodFrom=period_from,
+            periodTo=period_to,
+            country="CH",
+            canton="ZH",
+            minorVersion=22,
+            client=[Client(clientNumber=ClientNumber("9876-5432"))],
+            institution=Institution(lei=LEIType("TESTLEI1234500000000")),
+        )
+
+        calculator = CleanupCalculator(
+            period_from, period_to, "TestImporter", config_settings=config_settings
+        )
+        result = calculator.calculate(statement)
+
+        assert len(result.client) == 2
+        assert result.client[0].clientNumber == ClientNumber("9876-5432")
+        assert result.client[0].firstName == "Alice"
+        assert result.client[0].lastName == "Example-Longname"
+        assert result.client[1].clientNumber == ClientNumber("9876-5432")
+        assert result.client[1].firstName == "Bob"
+        assert result.client[1].lastName == "Example-Longname"
+        assert all(len(c.lastName or "") <= 30 for c in result.client)
+
+    def test_joint_full_name_creates_multiple_clients_when_none_exist(self):
+        """Joint 'A & B' full_name creates one <client> per holder when statement.client is empty."""
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+        config_settings = GeneralSettings(
+            canton='ZH',
+            full_name='Alice Example & Bob Example',
+        )
+
+        statement = TaxStatement(
+            id="test-joint-empty-id",
+            creationDate=datetime(2025, 12, 31),
+            taxPeriod=2025,
+            periodFrom=period_from,
+            periodTo=period_to,
+            country="CH",
+            canton="ZH",
+            minorVersion=22,
+            client=[],
+            institution=Institution(lei=LEIType("TESTLEI1234500000000")),
+        )
+
+        calculator = CleanupCalculator(
+            period_from, period_to, "TestImporter", config_settings=config_settings
+        )
+        result = calculator.calculate(statement)
+
+        assert len(result.client) == 2
+        assert [(c.firstName, c.lastName) for c in result.client] == [
+            ("Alice", "Example"),
+            ("Bob", "Example"),
+        ]

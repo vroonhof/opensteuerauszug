@@ -235,10 +235,11 @@ def extract_client_info(tax_statement: TaxStatement) -> Dict[str, Any]:
         if client_names:
             client_info['names'] = client_names  # Changed from 'name' to 'names' (list)
 
-        # Store portfolio numbers
+        # Store portfolio numbers (deduplicated for joint clients sharing one account)
         if portfolio_numbers:
+            unique_portfolios = list(dict.fromkeys(portfolio_numbers))
             client_info['portfolio'] = (
-                ", ".join(portfolio_numbers) if len(portfolio_numbers) > 1 else portfolio_numbers[0]
+                ", ".join(unique_portfolios) if len(unique_portfolios) > 1 else unique_portfolios[0]
             )
 
     # Add canton information
