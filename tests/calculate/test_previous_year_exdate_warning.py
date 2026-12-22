@@ -25,9 +25,11 @@ from opensteuerauszug.model.ech0196 import (
     TaxStatement,
 )
 from opensteuerauszug.model.kursliste import (
+    Da1Rate,
     ExchangeRateYearEnd,
     Kursliste,
     PaymentShare,
+    SecurityGroupESTV,
     Share,
 )
 from opensteuerauszug.render.translations import DEFAULT_LANGUAGE
@@ -344,3 +346,131 @@ def test_previous_year_exdate_warning_kept_when_reconciliation_mismatches():
         if w.category == CriticalWarningCategory.PREVIOUS_YEAR_EXDATE
     ]
     assert len(warnings_after) == 1
+
+
+def test_prior_year_exdate_dividend_infers_quantity_when_sold_before_tax_year():
+    """A security sold in Dec 2024 after ex-date (so stock=[] and taxValue=None in 2025)
+    that receives a Jan 2025 dividend infers its entitled share count from the broker
+    dividend and Kursliste unit payout, reconciles cleanly, and dismisses the warning."""
+    isin = "US0000000099"
+    payment_date = date(2025, 1, 15)
+    ex_date = date(2024, 12, 18)
+
+    payment = PaymentShare(
+        id=1,
+        paymentDate=payment_date,
+        exDate=ex_date,
+        currency="USD",
+        paymentValue=Decimal("1.00"),
+        paymentValueCHF=Decimal("0.90"),
+        exchangeRate=Decimal("0.90"),
+        withHoldingTax=False,
+    )
+    share = Share(
+        id=1,
+        institutionId=1,
+        institutionName="Prior Sold Corp",
+        valorNumber=54321,
+        isin=isin,
+        securityName="Prior Sold Corp",
+        country="US",
+        currency="USD",
+        securityGroup="SHARE",
+        payment=[payment],
+    )
+    kursliste = Kursliste(
+        version="2.2.0.0",
+        creationDate=dt.datetime(2025, 12, 31),
+        year=2025,
+        shares=[share],
+        da1Rates=[
+            Da1Rate(
+                id=1,
+                country="US",
+                securityGroup=SecurityGroupESTV.SHARE,
+                value=Decimal("30"),
+                release=Decimal("15"),
+                nonRecoverable=Decimal("15"),
+            )
+        ],
+        exchangeRatesYearEnd=[
+            ExchangeRateYearEnd(currency="USD", year=2025, value=Decimal("0.90")),
+        ],
+    )
+    provider = _make_provider(kursliste, tax_year=2025)
+
+    security = Security(
+        positionId=1,
+        isin=ISINType(isin),
+        securityName="Prior Sold Corp",
+        securityCategory="SHARE",
+        country="US",
+        currency="USD",
+        quotationType="PIECE",
+        stock=[],
+        taxValue=None,
+        payment=[
+            SecurityPayment(
+                paymentDate=payment_date,
+                quotationType="PIECE",
+                quantity=Decimal("0"),
+                amountCurrency="USD",
+                amount=Decimal("30.00"),
+                name="Qualified Dividend",
+                grossRevenueB=Decimal("30.00"),
+            ),
+            SecurityPayment(
+                paymentDate=payment_date,
+                quotationType="PIECE",
+                quantity=Decimal("0"),
+                amountCurrency="USD",
+                amount=Decimal("-4.50"),
+                name="NRA Tax Adj",
+                nonRecoverableTax=Decimal("4.50"),
+                nonRecoverableTaxAmountOriginal=Decimal("4.50"),
+            ),
+        ],
+    )
+    statement = TaxStatement(
+        minorVersion=2,
+        id="test-prior-sold-exdate",
+        creationDate=datetime(2025, 12, 31),
+        taxPeriod=2025,
+        periodFrom=date(2025, 1, 1),
+        periodTo=date(2025, 12, 31),
+        country="CH",
+        canton="ZH",
+        totalTaxValue=Decimal("0"),
+        totalGrossRevenueA=Decimal("0"),
+        totalGrossRevenueB=Decimal("0"),
+        totalWithHoldingTaxClaim=Decimal("0"),
+        listOfSecurities=ListOfSecurities(
+            depot=[Depot(depotNumber=DepotNumber("D1"), security=[security])]
+        ),
+    )
+
+    calculator = KurslisteTaxValueCalculator(
+        mode=CalculationMode.OVERWRITE,
+        exchange_rate_provider=provider,
+        render_language=DEFAULT_LANGUAGE,
+    )
+    result = calculator.calculate(statement)
+
+    out_sec = result.listOfSecurities.depot[0].security[0]
+    assert len(out_sec.payment) == 1
+    out_pay = out_sec.payment[0]
+    assert out_pay.quantity == Decimal("30.0000")
+    assert out_pay.amount == Decimal("30.00")
+    assert out_pay.grossRevenueB == Decimal("27.00")
+    assert out_pay.nonRecoverableTaxAmount == Decimal("4.05")
+    assert any(
+        w.category == CriticalWarningCategory.PREVIOUS_YEAR_EXDATE for w in result.critical_warnings
+    )
+
+    # Reconciliation confirms broker payment matches Kursliste and dismisses the warning
+    result = PaymentReconciliationCalculator().calculate(result)
+    assert result.payment_reconciliation_report.match_count == 1
+    assert result.payment_reconciliation_report.mismatch_count == 0
+    assert not any(
+        w.category == CriticalWarningCategory.PREVIOUS_YEAR_EXDATE for w in result.critical_warnings
+    )
