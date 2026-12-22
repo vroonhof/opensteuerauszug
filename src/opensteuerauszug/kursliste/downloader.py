@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 API_URL = "https://www.ictax.admin.ch/extern/api/xml/xmls.json"
 SESSION_URL = "https://www.ictax.admin.ch/extern/api/authentication/session.json"
-DOWNLOAD_BASE_URL = "https://www.ictax.admin.ch/extern/api/download"
+DOWNLOAD_BASE_URL = "https://www.ictax.admin.ch/extern/api/xml/download"
 DOWNLOAD_CHUNK_SIZE = 1024 * 1024
 EXTRACTION_CHUNK_SIZE = 128 * 1024
 
