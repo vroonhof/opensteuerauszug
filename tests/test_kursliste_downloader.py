@@ -95,7 +95,7 @@ def test_download_kursliste_logic(
     download_call = mock_get.call_args_list[1]
     assert (
         download_call[0][0]
-        == "https://www.ictax.admin.ch/extern/api/download/3586267/21f330db01497a390e5aa71cd5e3e21a/kursliste_2025.zip"
+        == "https://www.ictax.admin.ch/extern/api/xml/download/3586267/21f330db01497a390e5aa71cd5e3e21a/kursliste_2025.zip"
     )
     assert download_call[1]["stream"] is True
 
