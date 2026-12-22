@@ -69,6 +69,36 @@ def test_asset_type_column_identifies_security_positions():
     assert stock.quantity == 111
 
 
+def test_extract_positions_joint_tenant_account():
+    """Multi-word account types like 'Joint Tenant' must match the Schwab positions CSV header."""
+    csv_content = (
+        '"Positions for account Joint Tenant ...432 as of 06:44 PM ET, 2026/12/16"\n'
+        '\n'
+        '"Symbol","Description","Qty (Quantity)","Price","Price Chng % (Price Change %)","Price Chng $ (Price Change $)","Mkt Val (Market Value)","Day Chng % (Day Change %)","Day Chng $ (Day Change $)","Cost Basis","Gain % (Gain/Loss %)","Gain $ (Gain/Loss $)","Ratings","Reinvest?","Reinvest Capital Gains?","% of Acct (% of Account)","Asset Type",\n'
+        '"ACME","ACME CORP CLASS A","250","40.00","1.0%","0.40","$10,000.00","1.0%","$100.00","$8,000.00","25.0%","$2,000.00","B","No","N/A","90.0%","Equity",\n'
+        '"Cash & Cash Investments","--","--","--","--","--","$1,250.50","0%","$0.00","--","--","--","--","--","--","10.0%","Cash and Money Market",\n'
+    )
+    with tempfile.NamedTemporaryFile(mode='w+', delete=False, suffix='.csv') as tmp:
+        tmp.write(csv_content)
+        tmp.flush()
+        extractor = PositionExtractor(tmp.name)
+        result = extractor.extract_positions()
+    os.unlink(tmp.name)
+
+    assert result is not None
+    positions, statement_date, depot = result
+    assert depot == '432'
+    assert statement_date.isoformat() == '2026-12-17'
+    assert len(positions) == 2
+    sec_pos, sec_stock = positions[0]
+    assert isinstance(sec_pos, SecurityPosition)
+    assert sec_pos.symbol == 'ACME'
+    assert sec_stock.quantity == 250
+    cash_pos, cash_stock = positions[1]
+    assert cash_pos.type == 'cash'
+    assert str(cash_stock.quantity) == '1250.50'
+
+
 def test_extract_positions_invalid():
     with tempfile.NamedTemporaryFile(mode='w+', delete=False, suffix='.csv') as tmp:
         tmp.write(BAD_CSV)

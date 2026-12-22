@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import patch
 from datetime import date, timedelta
@@ -1032,6 +1033,278 @@ class TestUnsettledCashAccountGeneration(unittest.TestCase):
         self.assertEqual(
             len(unsettled_accounts), 1, "Both unsettled trades should sum to 1000 in one account"
         )
+
+
+class TestSchwabImporterRealWorldRegressions(unittest.TestCase):
+    """Anonymized regression tests for joint brokerage + multiple EAC accounts."""
+
+    def test_multiple_eac_json_exports_covering_same_date_range(self):
+        """Two separate EAC JSON exports for different stocks covering the same date range
+        must both be imported rather than the second being silently skipped."""
+        import json
+        import tempfile
+
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+
+        eac_acme = {
+            "FromDate": "01/01/2025",
+            "ToDate": "12/31/2025",
+            "Transactions": [
+                {
+                    "Date": "03/15/2025",
+                    "Action": "Deposit",
+                    "Symbol": "ACME",
+                    "Quantity": "25",
+                    "Description": "RS",
+                    "Amount": None,
+                    "TransactionDetails": [],
+                },
+                {
+                    "Date": "06/15/2025",
+                    "Action": "Dividend",
+                    "Symbol": "ACME",
+                    "Quantity": None,
+                    "Description": "Credit",
+                    "Amount": "$10.00",
+                    "TransactionDetails": [],
+                },
+                {
+                    "Date": "06/15/2025",
+                    "Action": "Tax Withholding",
+                    "Symbol": "ACME",
+                    "Quantity": None,
+                    "Description": "Debit",
+                    "Amount": "-$1.50",
+                    "TransactionDetails": [],
+                },
+            ],
+        }
+        eac_beta = {
+            "FromDate": "01/01/2025",
+            "ToDate": "12/31/2025",
+            "Transactions": [
+                {
+                    "Date": "04/10/2025",
+                    "Action": "Deposit",
+                    "Symbol": "BETA",
+                    "Quantity": "50",
+                    "Description": "RS",
+                    "Amount": None,
+                    "TransactionDetails": [],
+                },
+                {
+                    "Date": "09/10/2025",
+                    "Action": "Journal",
+                    "Symbol": "BETA",
+                    "Quantity": "50",
+                    "Description": "Share Transfer",
+                    "Amount": None,
+                    "TransactionDetails": [],
+                },
+            ],
+        }
+        fallback_csv = (
+            "Depot,Date,Symbol,Quantity,Currency\n"
+            "AWARDS ACME,2026-01-01,ACME,25,USD\n"
+            "AWARDS ACME,2026-01-01,CASH,8.50,USD\n"
+            "AWARDS BETA,2026-01-01,BETA,0,USD\n"
+            "AWARDS BETA,2026-01-01,CASH,0,USD\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p_acme = os.path.join(tmpdir, "EquityAwardsCenter_Transactions_20251231000001.json")
+            p_beta = os.path.join(tmpdir, "EquityAwardsCenter_Transactions_20251231000002.json")
+            p_csv = os.path.join(tmpdir, "fallback.csv")
+            with open(p_acme, "w", encoding="utf-8") as f:
+                json.dump(eac_acme, f)
+            with open(p_beta, "w", encoding="utf-8") as f:
+                json.dump(eac_beta, f)
+            with open(p_csv, "w", encoding="utf-8") as f:
+                f.write(fallback_csv)
+
+            settings = [
+                SchwabAccountSettings(
+                    canton="ZH",
+                    full_name="Alice Example",
+                    account_number="AWARDS",
+                    broker_name="schwab",
+                    account_name_alias="awards",
+                )
+            ]
+            importer = SchwabImporter(period_from, period_to, settings, strict_consistency=True)
+            tax_stmt = importer.import_dir(tmpdir)
+
+        self.assertIsNotNone(tax_stmt.listOfSecurities)
+        awards_depot = next(
+            d for d in tax_stmt.listOfSecurities.depot if str(d.depotNumber) == "AWARDS"
+        )
+        by_symbol = {s.symbol: s for s in awards_depot.security}
+        self.assertIn("ACME", by_symbol)
+        self.assertIn("BETA", by_symbol)
+        self.assertEqual(len(by_symbol["ACME"].payment), 2)
+        self.assertEqual(
+            sum(s.quantity for s in by_symbol["BETA"].stock if s.mutation),
+            Decimal("0"),
+        )
+        # Verify BETA actually had both Deposit (+50) and Journal (-50), not skipped!
+        beta_muts = sorted(s.quantity for s in by_symbol["BETA"].stock if s.mutation)
+        self.assertEqual(beta_muts, [Decimal("-50"), Decimal("50")])
+
+    def test_closed_brokerage_position_inferred_zero_at_positions_csv_snapshot(self):
+        """A brokerage security held at start/end of 2025 and fully sold in 2026 is absent
+        from a Dec 2026 Positions CSV; the importer must infer 0 at the CSV date and walk
+        backward cleanly under strict_consistency=True."""
+        import json
+        import tempfile
+
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+
+        tx_json = {
+            "FromDate": "01/01/2025",
+            "ToDate": "12/16/2026",
+            "BrokerageTransactions": [
+                {
+                    "Date": "02/10/2026",
+                    "Action": "Sell",
+                    "Symbol": "HOLD",
+                    "Description": "HOLDINGS CORP",
+                    "Quantity": "170",
+                    "Price": "$12.00",
+                    "Fees & Comm": "",
+                    "Amount": "$2,040.00",
+                },
+                {
+                    "Date": "03/15/2025",
+                    "Action": "Sell",
+                    "Symbol": "HOLD",
+                    "Description": "HOLDINGS CORP",
+                    "Quantity": "30",
+                    "Price": "$10.00",
+                    "Fees & Comm": "",
+                    "Amount": "$300.00",
+                },
+            ],
+        }
+        positions_csv = (
+            '"Positions for account Joint Tenant ...432 as of 06:44 PM ET, 2026/12/16"\n'
+            '\n'
+            '"Symbol","Description","Qty (Quantity)","Price","Mkt Val (Market Value)","Asset Type"\n'
+            '"OPEN","OPEN CORP","100","50.00","$5,000.00","Equity"\n'
+            '"Cash & Cash Investments","--","--","--","$3,040.00","Cash and Money Market"\n'
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p_json = os.path.join(tmpdir, "Joint_Tenant_XXX432_Transactions_20261216-180000.json")
+            p_csv = os.path.join(tmpdir, "Joint Tenant-Positions-2026-12-16-180000.csv")
+            with open(p_json, "w", encoding="utf-8") as f:
+                json.dump(tx_json, f)
+            with open(p_csv, "w", encoding="utf-8") as f:
+                f.write(positions_csv)
+
+            settings = [
+                SchwabAccountSettings(
+                    canton="ZH",
+                    full_name="Alice Example & Bob Example",
+                    account_number="9876-5432",
+                    broker_name="schwab",
+                    account_name_alias="joint_432",
+                )
+            ]
+            importer = SchwabImporter(period_from, period_to, settings, strict_consistency=True)
+            tax_stmt = importer.import_dir(tmpdir)
+
+        depot = tax_stmt.listOfSecurities.depot[0]
+        by_symbol = {s.symbol: s for s in depot.security}
+        self.assertIn("HOLD", by_symbol)
+        balances = {s.referenceDate: s.quantity for s in by_symbol["HOLD"].stock if not s.mutation}
+        self.assertEqual(balances[date(2025, 1, 1)], Decimal("200"))
+        self.assertEqual(balances[date(2026, 1, 1)], Decimal("170"))
+        self.assertEqual(balances[date(2026, 12, 17)], Decimal("0"))
+
+        # Cash also walks backward from $3,040 on 2026-12-16 across 2026 sale of $2,040 -> $1,000
+        cash_acct = tax_stmt.listOfBankAccounts.bankAccount[0]
+        self.assertEqual(cash_acct.taxValue.balance, Decimal("1000.00"))
+
+    def test_post_period_reverse_split_backward_reconciliation(self):
+        """A 2026 Reverse Split with CUSIP change reconciles backward cleanly to 2025-12-31."""
+        import json
+        import tempfile
+
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+
+        tx_json = {
+            "FromDate": "01/01/2025",
+            "ToDate": "12/16/2026",
+            "BrokerageTransactions": [
+                {
+                    "Date": "08/14/2026",
+                    "Action": "Reverse Split",
+                    "Symbol": "ACME",
+                    "Description": "ACME WIDGETS INC",
+                    "Quantity": "10",
+                    "Price": "",
+                    "Fees & Comm": "",
+                    "Amount": "",
+                },
+                {
+                    "Date": "08/14/2026",
+                    "Action": "Reverse Split",
+                    "Symbol": "12345A109",
+                    "Description": "ACME WIDGETS INC XXXREVERSE SPLIT EFF: 08/14/26",
+                    "Quantity": "-300",
+                    "Price": "",
+                    "Fees & Comm": "",
+                    "Amount": "",
+                },
+                {
+                    "Date": "10/15/2025",
+                    "Action": "Buy",
+                    "Symbol": "ACME",
+                    "Description": "ACME WIDGETS INC",
+                    "Quantity": "300",
+                    "Price": "$2.00",
+                    "Fees & Comm": "",
+                    "Amount": "-$600.00",
+                },
+            ],
+        }
+        positions_csv = (
+            '"Positions for account Joint Tenant ...432 as of 06:44 PM ET, 2026/12/16"\n'
+            '\n'
+            '"Symbol","Description","Qty (Quantity)","Price","Mkt Val (Market Value)","Asset Type"\n'
+            '"ACME","ACME WIDGETS INC","10","50.00","$500.00","Equity"\n'
+            '"Cash & Cash Investments","--","--","--","$400.00","Cash and Money Market"\n'
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p_json = os.path.join(tmpdir, "Joint_Tenant_XXX432_Transactions_20261216-180000.json")
+            p_csv = os.path.join(tmpdir, "Joint Tenant-Positions-2026-12-16-180000.csv")
+            with open(p_json, "w", encoding="utf-8") as f:
+                json.dump(tx_json, f)
+            with open(p_csv, "w", encoding="utf-8") as f:
+                f.write(positions_csv)
+
+            settings = [
+                SchwabAccountSettings(
+                    canton="ZH",
+                    full_name="Alice Example",
+                    account_number="9876-5432",
+                    broker_name="schwab",
+                    account_name_alias="joint_432",
+                )
+            ]
+            importer = SchwabImporter(period_from, period_to, settings, strict_consistency=True)
+            tax_stmt = importer.import_dir(tmpdir)
+
+        depot = tax_stmt.listOfSecurities.depot[0]
+        by_symbol = {s.symbol: s for s in depot.security}
+        self.assertEqual(set(by_symbol.keys()), {"ACME"})
+        balances = {s.referenceDate: s.quantity for s in by_symbol["ACME"].stock if not s.mutation}
+        self.assertEqual(balances[date(2026, 1, 1)], Decimal("300"))
+        self.assertEqual(balances[date(2026, 12, 17)], Decimal("10"))
 
 
 if __name__ == '__main__':

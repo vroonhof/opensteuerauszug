@@ -215,6 +215,22 @@ def _schwab_security_display_name(pos: SecurityPosition) -> Optional[str]:
     return None
 
 
+def _coverage_key(depot: str, pos: Union[SecurityPosition, CashPosition]) -> str:
+    """Return the date-coverage tracking key for a position.
+
+    Equity Awards Center exports all use ``depot == "AWARDS"`` and can come from
+    separate per-stock / per-spouse EAC files covering the same date range.
+    Keying coverage by ``AWARDS:<symbol>`` keeps each award stock's coverage
+    independent so a second EAC export is not silently skipped as already covered.
+    """
+    if depot == "AWARDS":
+        if isinstance(pos, SecurityPosition) and pos.symbol:
+            return f"AWARDS:{pos.symbol}"
+        if isinstance(pos, CashPosition) and pos.cash_account_id:
+            return f"AWARDS:{pos.cash_account_id}"
+    return depot
+
+
 def is_date_in_valid_transaction_range(
     date_to_check: date, transaction_range: Tuple[date, date]
 ) -> bool:
@@ -280,6 +296,13 @@ class SchwabImporter:
         """
         # Track known position dates for each depot
         depot_position_dates = {}
+        # Track complete brokerage position snapshots (from PositionExtractor CSVs):
+        # depot -> {statement_date -> set of symbols present in the snapshot}.
+        # Any security in the same depot that is absent from a complete snapshot
+        # had a 0 balance on that snapshot date.
+        complete_position_snapshots: Dict[str, Dict[date, set]] = defaultdict(
+            lambda: defaultdict(set)
+        )
         # Track covered date ranges for each depot (using DateRangeCoverage)
         depot_coverage = {}
         # Collect all positions for common post-processing
@@ -296,12 +319,12 @@ class SchwabImporter:
                 result = extractor.extract_positions()
                 if result is not None:
                     positions, open_date, close_date_plus1, depot = result
-                    if depot not in depot_position_dates:
-                        depot_position_dates[depot] = set()
-                    depot_position_dates[depot].add(open_date)
-                    depot_position_dates[depot].add(close_date_plus1)
-                    # print(f"Extracted positions from {filename}: {positions}")
                     for pos, stock in positions:
+                        ckey = _coverage_key(depot, pos)
+                        if ckey not in depot_position_dates:
+                            depot_position_dates[ckey] = set()
+                        depot_position_dates[ckey].add(open_date)
+                        depot_position_dates[ckey].add(close_date_plus1)
                         all_positions.append((pos, stock, None))
             elif ext == ".json":
                 extractor = TransactionExtractor(filename, self.render_language)
@@ -309,21 +332,22 @@ class SchwabImporter:
                 if transactions is not None:
                     newly_covered_segments = defaultdict(list)
                     # TODO this loops partly sill as the coverage is the same for all transactions
-                    for _, _, _, depot, (start_date, end_date) in transactions:
-                        if depot in newly_covered_segments:
+                    for position, _, _, depot, (start_date, end_date) in transactions:
+                        ckey = _coverage_key(depot, position)
+                        if ckey in newly_covered_segments:
                             continue
-                        if depot not in depot_coverage:
-                            depot_coverage[depot] = DateRangeCoverage()
+                        if ckey not in depot_coverage:
+                            depot_coverage[ckey] = DateRangeCoverage()
 
                         # Determine newly covered segments for this transaction's date range.
                         # This simulation of get_uncovered_sub_ranges_within is to avoid altering DateRangeCoverage
                         # in this step. A direct method on DateRangeCoverage would be cleaner.
                         temp_coverage_for_new_segments = DateRangeCoverage()
                         if depot_coverage[
-                            depot
+                            ckey
                         ].covered:  # Check if there are existing covered ranges
                             temp_coverage_for_new_segments.covered = [
-                                r for r in depot_coverage[depot].covered
+                                r for r in depot_coverage[ckey].covered
                             ]  # Clone current coverage
 
                         potential_new_segments = []
@@ -347,21 +371,22 @@ class SchwabImporter:
                                 current_check_date = seg_end + timedelta(days=1)
                             else:
                                 current_check_date += timedelta(days=1)
-                        newly_covered_segments[depot] = potential_new_segments
+                        newly_covered_segments[ckey] = potential_new_segments
 
-                        print(f"Newly covered segments({depot}): {newly_covered_segments}")
+                        print(f"Newly covered segments({ckey}): {newly_covered_segments}")
 
                         # Now, mark the entire transaction range as covered in the main tracker for future transactions
-                        depot_coverage[depot].mark_covered(start_date, end_date)
+                        depot_coverage[ckey].mark_covered(start_date, end_date)
 
                     for position, stocks, payments, depot, (start_date, end_date) in transactions:
+                        ckey = _coverage_key(depot, position)
                         filtered_stocks = []
                         if stocks:
                             for stock_item in stocks:
                                 # Corrected attribute: referenceDate instead of balanceDate
                                 if stock_item.referenceDate is not None and any(
                                     seg_start <= stock_item.referenceDate <= seg_end
-                                    for seg_start, seg_end in newly_covered_segments[depot]
+                                    for seg_start, seg_end in newly_covered_segments[ckey]
                                 ):
                                     filtered_stocks.append(stock_item)
 
@@ -370,7 +395,7 @@ class SchwabImporter:
                             for payment_item in payments:
                                 if payment_item.paymentDate is not None and any(
                                     seg_start <= payment_item.paymentDate <= seg_end
-                                    for seg_start, seg_end in newly_covered_segments[depot]
+                                    for seg_start, seg_end in newly_covered_segments[ckey]
                                 ):
                                     filtered_payments.append(payment_item)
 
@@ -396,8 +421,15 @@ class SchwabImporter:
                     if depot not in depot_position_dates:
                         depot_position_dates[depot] = set()
                     depot_position_dates[depot].add(statement_date)
+                    present_symbols = complete_position_snapshots[depot][statement_date]
                     # print(f"Extracted positions from {filename}: {positions}")
                     for pos, stock in positions:
+                        if isinstance(pos, SecurityPosition) and pos.symbol:
+                            present_symbols.add(pos.symbol)
+                        ckey = _coverage_key(depot, pos)
+                        if ckey not in depot_position_dates:
+                            depot_position_dates[ckey] = set()
+                        depot_position_dates[ckey].add(statement_date)
                         all_positions.append((pos, stock, None))
                 else:
                     # If primary fails, try FallbackPositionExtractor
@@ -411,7 +443,7 @@ class SchwabImporter:
 
                     if fallback_positions_data is not None:
                         for pos, stock in fallback_positions_data:
-                            item_depot = pos.depot
+                            item_depot = _coverage_key(pos.depot, pos)
                             item_date = (
                                 stock.referenceDate
                             )  # Assuming SecurityStock always has referenceDate
@@ -466,12 +498,16 @@ class SchwabImporter:
         )  # Position -> (list of SecurityStock, list of SecurityPayment)
 
         for pos, stock, payments in all_positions:
+            ckey = _coverage_key(pos.depot, pos)
+            if ckey not in max_ranges:
+                print(
+                    f"WARNING: Skipping position {pos} because depot '{ckey}' has no covered transaction range."
+                )
+                continue
             if stock:
-                if not is_date_in_valid_transaction_range(
-                    stock.referenceDate, max_ranges[pos.depot]
-                ):
+                if not is_date_in_valid_transaction_range(stock.referenceDate, max_ranges[ckey]):
                     print(
-                        f"WARNING: Skipping stock {stock} for position {pos} because its referenceDate {stock.referenceDate} is not in the valid transaction range {max_ranges[pos.depot]}."
+                        f"WARNING: Skipping stock {stock} for position {pos} because its referenceDate {stock.referenceDate} is not in the valid transaction range {max_ranges[ckey]}."
                     )
                     continue
 
@@ -479,11 +515,11 @@ class SchwabImporter:
                 # Filter payments by valid transaction range if they are not associated with a stock
                 valid_payments = []
                 for p in payments:
-                    if is_date_in_valid_transaction_range(p.paymentDate, max_ranges[pos.depot]):
+                    if is_date_in_valid_transaction_range(p.paymentDate, max_ranges[ckey]):
                         valid_payments.append(p)
                     else:
                         print(
-                            f"WARNING: Skipping payment {p} for position {pos} because its paymentDate {p.paymentDate} is not in the valid transaction range {max_ranges[pos.depot]}."
+                            f"WARNING: Skipping payment {p} for position {pos} because its paymentDate {p.paymentDate} is not in the valid transaction range {max_ranges[ckey]}."
                         )
                 payments = valid_payments
                 if not payments:
@@ -501,6 +537,32 @@ class SchwabImporter:
                     current_payments.extend(payments)
                 else:
                     current_payments.append(payments)
+
+        # For securities in a depot with a complete brokerage Positions CSV snapshot,
+        # absence from the snapshot means a 0 balance on that snapshot date.
+        for pos_obj, (current_stocks, _) in position_map.items():
+            if (
+                isinstance(pos_obj, SecurityPosition)
+                and pos_obj.depot in complete_position_snapshots
+            ):
+                existing_balance_dates = {s.referenceDate for s in current_stocks if not s.mutation}
+                for snap_date, present_symbols in complete_position_snapshots[
+                    pos_obj.depot
+                ].items():
+                    if (
+                        pos_obj.symbol not in present_symbols
+                        and snap_date not in existing_balance_dates
+                        and is_date_in_valid_transaction_range(snap_date, max_ranges[pos_obj.depot])
+                    ):
+                        current_stocks.append(
+                            SecurityStock(
+                                referenceDate=snap_date,
+                                mutation=False,
+                                quotationType="PIECE",
+                                quantity=Decimal("0"),
+                                balanceCurrency="USD",
+                            )
+                        )
 
         tax_year = self.period_from.year
 

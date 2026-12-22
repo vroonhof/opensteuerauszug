@@ -2134,3 +2134,75 @@ class TestSchwabTransactionExtractor:
         assert cash_stocks is not None
         assert len(cash_stocks) == 1
         assert cash_stocks[0].quantity == Decimal("5000")
+
+    def test_action_reverse_split_pairs_old_cusip_with_new_ticker(self):
+        """Reverse Split old-CUSIP removal leg pairs onto the matching same-date ticker leg."""
+        extractor = create_extractor()
+        data = {
+            "FromDate": "01/01/2026",
+            "ToDate": "12/31/2026",
+            "BrokerageTransactions": [
+                {
+                    "Date": "08/14/2026",
+                    "Action": "Reverse Split",
+                    "Symbol": "ACME",
+                    "Description": "ACME WIDGETS INC",
+                    "Quantity": "10",
+                    "Price": "",
+                    "Fees & Comm": "",
+                    "Amount": "",
+                },
+                {
+                    "Date": "08/14/2026",
+                    "Action": "Reverse Split",
+                    "Symbol": "12345A109",
+                    "Description": "ACME WIDGETS INC XXXREVERSE SPLIT EFF: 08/14/26",
+                    "Quantity": "-300",
+                    "Price": "",
+                    "Fees & Comm": "",
+                    "Amount": "",
+                },
+            ],
+        }
+        result = run_extraction_test(extractor, data, 1)
+        assert result is not None
+        acme_data = find_position(result, SecurityPosition, "ACME")
+        assert acme_data is not None
+        assert find_position(result, SecurityPosition, "12345A109") is None
+
+        pos, stocks, payments = acme_data
+        assert payments is None
+        assert stocks is not None
+        assert len(stocks) == 2
+        assert sorted(s.quantity for s in stocks) == [Decimal("-300"), Decimal("10")]
+        assert all(s.name == "Reverse Split" for s in stocks)
+
+    def test_action_reverse_split_same_symbol(self):
+        """Single-row Reverse Split on the same symbol produces a stock mutation."""
+        extractor = create_extractor()
+        data = {
+            "FromDate": "01/01/2026",
+            "ToDate": "12/31/2026",
+            "BrokerageTransactions": [
+                {
+                    "Date": "05/10/2026",
+                    "Action": "Reverse Split",
+                    "Symbol": "ACME",
+                    "Description": "ACME WIDGETS INC",
+                    "Quantity": "-90",
+                    "Price": "",
+                    "Fees & Comm": "",
+                    "Amount": "",
+                }
+            ],
+        }
+        result = run_extraction_test(extractor, data, 1)
+        assert result is not None
+        acme_data = find_position(result, SecurityPosition, "ACME")
+        assert acme_data is not None
+        _, stocks, payments = acme_data
+        assert payments is None
+        assert stocks is not None
+        assert len(stocks) == 1
+        assert stocks[0].quantity == Decimal("-90")
+        assert stocks[0].name == "Reverse Split"
