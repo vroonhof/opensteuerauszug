@@ -35,7 +35,7 @@ class PositionExtractor:
             return None
         # Extract account number and date from the first line
         m = re.match(
-            r'"Positions for account [^ ]+ \.\.\.(\d+) as of [^,]+, (\d{4}/\d{2}/\d{2})"', lines[0]
+            r'"Positions for account .+? \.\.\.(\d+) as of [^,]+, (\d{4}/\d{2}/\d{2})"', lines[0]
         )
         if not m:
             return None

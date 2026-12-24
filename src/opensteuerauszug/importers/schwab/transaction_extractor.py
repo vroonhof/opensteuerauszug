@@ -43,6 +43,7 @@ KNOWN_ACTIONS = {
     "Reinvest Dividend",
     "Qual Div Reinvest",
     "Reinvest Shares",
+    "Reverse Split",
     "Sale",
     "Sell",
     "Lapse",
@@ -174,6 +175,41 @@ class TransactionExtractor:
             # print("Warning: Neither 'BrokerageTransactions' nor 'Transactions' key found in JSON data.")
             return None
 
+        # Pair same-date Reverse Split CUSIP removal rows with their matching
+        # positive-quantity ticker row (e.g. old CUSIP 12345A109 -300 paired
+        # with new ticker ACME +10 on the same date with matching description
+        # prefix) so both legs attach to the same SecurityPosition.
+        reverse_split_symbol_map: dict[tuple[str, str], str] = {}
+        pos_rev_splits_by_date: dict[str, list[tuple[str, str]]] = {}
+        for schwab_tx in raw_transactions:
+            if schwab_tx.get("Action", "").strip() == "Reverse Split":
+                qty = self._parse_schwab_decimal(schwab_tx.get("Quantity"))
+                sym = schwab_tx.get("Symbol", "").strip()
+                desc = (schwab_tx.get("Description") or "").strip().upper()
+                tx_d = (schwab_tx.get("Date") or "").strip()
+                if qty is not None and qty > 0 and sym and desc:
+                    pos_rev_splits_by_date.setdefault(tx_d, []).append((sym, desc))
+        for schwab_tx in raw_transactions:
+            if schwab_tx.get("Action", "").strip() == "Reverse Split":
+                qty = self._parse_schwab_decimal(schwab_tx.get("Quantity"))
+                sym = schwab_tx.get("Symbol", "").strip()
+                desc = (schwab_tx.get("Description") or "").strip().upper()
+                tx_d = (schwab_tx.get("Date") or "").strip()
+                if (
+                    qty is not None
+                    and qty < 0
+                    and sym
+                    and len(sym) == 9
+                    and any(c.isdigit() for c in sym)
+                ):
+                    candidates = [
+                        cand_sym
+                        for cand_sym, cand_desc in pos_rev_splits_by_date.get(tx_d, [])
+                        if cand_sym != sym and desc.startswith(cand_desc)
+                    ]
+                    if len(candidates) == 1:
+                        reverse_split_symbol_map[(tx_d, sym)] = candidates[0]
+
         # Group transactions by symbol (or lack thereof for cash)
         grouped_by_position: dict[Position, dict[str, Any]] = {}
         default_cash_currency = "USD"  # Assume USD for Schwab cash
@@ -184,6 +220,9 @@ class TransactionExtractor:
                 raise ValueError(f"Missing action in transaction: {schwab_tx}")
 
             symbol_in_tx = schwab_tx.get("Symbol", "").strip()
+            if action == "Reverse Split":
+                tx_d = (schwab_tx.get("Date") or "").strip()
+                symbol_in_tx = reverse_split_symbol_map.get((tx_d, symbol_in_tx), symbol_in_tx)
             # is_cash_only_txn = not symbol_in_tx # Not directly used for primary pos creation anymore
 
             # Determine the primary security position if a symbol exists in the transaction
@@ -632,13 +671,16 @@ class TransactionExtractor:
                     f"Bond Interest action requires a positive amount and a valid SecurityPosition. Amount: {schwab_amount}, Position: {pos_object}"
                 )
 
-        elif action == "Stock Split":
+        elif action in ("Stock Split", "Reverse Split"):
             if schwab_qty and schwab_qty != 0 and isinstance(pos_object, SecurityPosition):
                 # TODOD: Format date string in swiss format
+                base_label = (
+                    self._translate("stock_split") if action == "Stock Split" else "Reverse Split"
+                )
                 if as_of_date_parsed:
-                    name = f"{self._translate('stock_split')} ({as_of_date_parsed})"
+                    name = f"{base_label} ({as_of_date_parsed})"
                 else:
-                    name = self._translate("stock_split")
+                    name = base_label
                 sec_stock = SecurityStock(
                     # TODO format date string in swiss format
                     referenceDate=tx_date,
