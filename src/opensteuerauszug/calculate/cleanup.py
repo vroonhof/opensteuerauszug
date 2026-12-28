@@ -231,65 +231,90 @@ class CleanupCalculator:
             logger.error(error_msg)
             raise ValueError(error_msg)
 
-        # Set client name from configuration if client exists but lacks name
+        # Set client name(s) from configuration if client exists but lacks name.
+        # Support joint accounts formatted as "First1 Last1 & First2 Last2" by
+        # emitting separate <client> elements (eCH-0196 enforces maxLength=30 on
+        # firstName and lastName).
         if self.config_settings and self.config_settings.full_name:
             config_full_name = self.config_settings.full_name
+            raw_names = [n.strip() for n in config_full_name.split(" & ") if n.strip()]
 
-            # Parse the full name (assuming "First Last" format)
-            name_parts = config_full_name.strip().split()
-            if len(name_parts) >= 2:
-                config_first_name = name_parts[0]
-                config_last_name = ' '.join(name_parts[1:])  # Join remaining parts as last name
-            elif len(name_parts) == 1:
-                config_first_name = name_parts[0]
-                config_last_name = None  # Use None instead of empty string
-            else:
-                config_first_name = None  # Use None instead of empty string
-                config_last_name = None
+            def _split_person_name(name_str: str) -> tuple[Optional[str], Optional[str]]:
+                parts = name_str.strip().split()
+                if len(parts) >= 2:
+                    return parts[0], " ".join(parts[1:])
+                if len(parts) == 1:
+                    return parts[0], None
+                return None, None
 
-            # If no clients exist, create one with the configured name
+            parsed_names = [_split_person_name(n) for n in raw_names] or [(None, None)]
+            config_first_name, config_last_name = parsed_names[0]
+
+            # If no clients exist, create them with the configured name(s)
             if not statement.client:
-                new_client = Client(
-                    clientNumber=ClientNumber("NOIDENTI"),
-                    firstName=config_first_name,
-                    lastName=config_last_name,
-                )
-                statement.client = [new_client]
+                statement.client = [
+                    Client(
+                        clientNumber=ClientNumber("NOIDENTI"),
+                        firstName=fn,
+                        lastName=ln,
+                    )
+                    for fn, ln in parsed_names
+                ]
                 self.modified_fields.append("TaxStatement.client (created from config)")
                 logger.warning(
                     "No clientNumber available from importer; using placeholder 'NOIDENTI'. "
                     "Set a real client number via importer-specific settings."
                 )
-                logger.info(f"Created client from configuration: {config_full_name}")
+                logger.info(f"Created client(s) from configuration: {config_full_name}")
             else:
-                # Check if existing clients need name updates
-                for i, client in enumerate(statement.client):
-                    client_modified = False
+                # If a single unnamed client came from the importer and config defines
+                # multiple joint holders ("A & B"), expand to one <client> per holder.
+                if (
+                    len(statement.client) == 1
+                    and len(parsed_names) > 1
+                    and not statement.client[0].firstName
+                    and not statement.client[0].lastName
+                ):
+                    base_num = statement.client[0].clientNumber or ClientNumber("NOIDENTI")
+                    statement.client = [
+                        Client(clientNumber=base_num, firstName=fn, lastName=ln)
+                        for fn, ln in parsed_names
+                    ]
+                    self.modified_fields.append("TaxStatement.client (joint names from config)")
+                    logger.info(
+                        f"Expanded joint client from configuration into {len(statement.client)} clients: {config_full_name}"
+                    )
+                else:
+                    # Check if existing clients need name updates
+                    for i, client in enumerate(statement.client):
+                        client_modified = False
 
-                    # Set firstName if not already set
-                    if not client.firstName and config_first_name:
-                        client.firstName = config_first_name
-                        client_modified = True
+                        # Set firstName if not already set
+                        if not client.firstName and config_first_name:
+                            client.firstName = config_first_name
+                            client_modified = True
 
-                    # Set lastName if not already set
-                    if not client.lastName and config_last_name:
-                        client.lastName = config_last_name
-                        client_modified = True
+                        # Set lastName if not already set
+                        if not client.lastName and config_last_name:
+                            client.lastName = config_last_name
+                            client_modified = True
 
-                    # clientNumber is required by the XSD schema; set a placeholder if missing
-                    if not client.clientNumber:
-                        client.clientNumber = ClientNumber("NOIDENTI")
-                        client_modified = True
-                        logger.warning(
-                            f"Client[{i}] has no clientNumber from importer; using placeholder 'NOIDENTI'. "
-                            "Set a real client number via importer-specific settings."
-                        )
+                        # clientNumber is required by the XSD schema; set a placeholder if missing
+                        if not client.clientNumber:
+                            client.clientNumber = ClientNumber("NOIDENTI")
+                            client_modified = True
+                            logger.warning(
+                                f"Client[{i}] has no clientNumber from importer; using placeholder 'NOIDENTI'. "
+                                "Set a real client number via importer-specific settings."
+                            )
 
-                    if client_modified:
-                        self.modified_fields.append(f"TaxStatement.client[{i}] (name from config)")
-                        logger.info(
-                            f"Updated client[{i}] name from configuration: {config_full_name}"
-                        )
+                        if client_modified:
+                            self.modified_fields.append(
+                                f"TaxStatement.client[{i}] (name from config)"
+                            )
+                            logger.info(
+                                f"Updated client[{i}] name from configuration: {config_full_name}"
+                            )
 
         # Generate statement ID if it's missing
         if statement.id is None:
