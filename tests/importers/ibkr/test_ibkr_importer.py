@@ -2,9 +2,11 @@ import os
 import pytest
 from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import List
 import tempfile
 
+from opensteuerauszug.core.position_reconciler import PositionReconciler
 from opensteuerauszug.importers.ibkr.ibkr_importer import (
     IbkrImporter,
     is_summary_level,
@@ -840,6 +842,51 @@ def test_transfer_with_open_position_no_trades(sample_ibkr_settings):
             os.remove(xml_file_path)
 
 
+def test_stock_grants_increase_holdings_on_award_dates():
+    importer = IbkrImporter(
+        period_from=date(2026, 1, 1),
+        period_to=date(2026, 12, 31),
+        account_settings_list=[],
+    )
+    sample = Path(__file__).resolve().parents[2] / "samples/import/ibkr/ibkr_grants_repro_2026.xml"
+
+    statement = importer.import_files([str(sample)])
+    assert statement.listOfSecurities is not None
+    depot = statement.listOfSecurities.depot[0]
+    assert depot.depotNumber == "U0000000"
+    assert len(depot.security) == 1
+    security = depot.security[0]
+    assert security.isin == "US45841N1072"
+    assert security.currency == "USD"
+    assert [(s.referenceDate, s.quantity) for s in security.stock if s.mutation] == [
+        (date(2026, 4, 24), Decimal("0.5596")),
+        (date(2026, 4, 30), Decimal("0.1316")),
+        (date(2026, 5, 29), Decimal("0.1228")),
+        (date(2026, 6, 29), Decimal("0.11")),
+        (date(2026, 7, 28), Decimal("0.1059")),
+        (date(2026, 8, 31), Decimal("0.1032")),
+        (date(2026, 9, 29), Decimal("0.1105")),
+        (date(2026, 10, 29), Decimal("0.1157")),
+        (date(2026, 11, 30), Decimal("0.1223")),
+        (date(2026, 12, 16), Decimal("0.7669")),
+    ]
+    assert all(s.name == "Bonusaktien" for s in security.stock if s.mutation)
+
+    reconciler = PositionReconciler(security.stock)
+    for reference_date, quantity in [
+        (date(2026, 1, 1), Decimal("0")),
+        (date(2026, 3, 13), Decimal("0")),
+        (date(2026, 4, 24), Decimal("0")),
+        (date(2026, 6, 12), Decimal("0.8140")),
+        (date(2026, 9, 14), Decimal("1.1331")),
+        (date(2026, 12, 14), Decimal("1.4816")),
+        (date(2027, 1, 1), Decimal("2.2485")),
+    ]:
+        position = reconciler.synthesize_position_at_date(reference_date)
+        assert position is not None
+        assert position.quantity == quantity
+
+
 def test_open_position_only_no_mutations(sample_ibkr_settings):
     """
     Test OpenPosition only with no mutations.
@@ -1231,6 +1278,7 @@ def test_import_files_with_firstname_and_name(monkeypatch, sample_ibkr_settings)
             self.CorporateActions = []
             self.CashTransactions = []
             self.CashReport = []
+            self.StockGrantActivities = []
 
     class DummyResponse:
         def __init__(self) -> None:

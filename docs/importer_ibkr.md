@@ -69,6 +69,16 @@ The importer uses the `ibflex` library to parse the XML, this can be quite sensi
 
 It is crucial that the Flex Query covers the **entire tax year** and is in **XML format**. Missing sections or fields can lead to an incomplete or inaccurate Steuerauszug.
 
+### Optional: Stock Grant Activities (`StockGrantActivities`)
+
+Include this section if you received referral shares during the tax year so their acquisition dates are imported correctly. It is not needed if you received no referral shares.
+
+*   Records increases in holdings on `awardDate`, not `vestingDate`.
+*   Critical fields per grant: `awardDate`, `quantity`, and `conid` or `isin`.
+*   Grants are matched to a security in the same account; missing contract and currency details are taken from the other exported sections.
+*   Optional field: `activityDescription` ("Activity Description") supplies the transaction label. If omitted, a localized "Bonus shares" label is used.
+*   This support is verified with referral share awards and records holding changes only; it does not determine the award's tax treatment. Employee awards, vesting-only events, and returns have not been validated.
+
 ## Configuration (`config.toml`)
 
 Because Interactive Brokers specifies relatively complete data in its exports, this importer currently requires no specific configuration and you can disregard  the warning *"Broker 'ibkr' not found in configuration. Cannot list accounts."*

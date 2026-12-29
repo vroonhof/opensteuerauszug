@@ -1009,6 +1009,63 @@ class IbkrImporter:
                         )
                         processed_cash_positions[cash_pos_key]['payments'].append(bank_payment)
 
+        # --- Process Stock Grants ---
+        # Resolve sparse grant rows after all statements have supplied security metadata.
+        for stmt in all_flex_statements:
+            account_id = self._get_required_field(stmt, 'accountId', 'FlexStatement')
+            for grant in stmt.StockGrantActivities:
+                if should_skip_pseudo_account_entry(grant):
+                    logger.info(
+                        "Skipping StockGrantActivity entry with pseudo accountId in account %s",
+                        account_id,
+                    )
+                    continue
+
+                matching_positions = [
+                    position
+                    for position in processed_security_positions
+                    if position.depot == account_id
+                    and (
+                        position.symbol == str(grant.conid)
+                        if grant.conid is not None
+                        else grant.isin is not None and position.isin == grant.isin
+                    )
+                ]
+                if len(matching_positions) != 1:
+                    raise ValueError(
+                        f"Cannot uniquely resolve StockGrantActivity for account {account_id}, "
+                        f"conid={grant.conid}, isin={grant.isin}: "
+                        f"found {len(matching_positions)} matching securities."
+                    )
+                sec_pos = matching_positions[0]
+                data = processed_security_positions[sec_pos]
+                currency = (
+                    grant.currency
+                    or next((s.balanceCurrency for s in data['stocks'] if s.balanceCurrency), None)
+                    or next((p.amountCurrency for p in data['payments'] if p.amountCurrency), None)
+                )
+                if currency is None:
+                    raise ValueError(
+                        f"Cannot determine currency for StockGrantActivity {sec_pos.get_processing_identifier()}."
+                    )
+
+                # Referral shares participate in holdings from award, not from vesting.
+                stock_mutation = SecurityStock(
+                    referenceDate=self._get_required_field(
+                        grant, 'awardDate', 'StockGrantActivity'
+                    ),
+                    mutation=True,
+                    quantity=self._to_decimal(
+                        self._get_required_field(grant, 'quantity', 'StockGrantActivity'),
+                        'quantity',
+                        f"StockGrantActivity {sec_pos.get_processing_identifier()}",
+                    ),
+                    name=grant.activityDescription or get_text("stock_grant", self.render_language),
+                    balanceCurrency=currency,
+                    quotationType="PIECE",
+                )
+                data['stocks'].append(stock_mutation)
+
         # --- Process Corrections Flex Files ---
         # Import withholding-tax corrections from a post-year-end flex export.
         # Only CashTransactions whose settleDate falls within the tax period

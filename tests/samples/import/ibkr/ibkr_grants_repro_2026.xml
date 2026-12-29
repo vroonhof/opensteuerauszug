@@ -1,0 +1,37 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<FlexQueryResponse queryName="Annual Tax Report" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement accountId="U0000000" fromDate="20260101" toDate="20261228" period="YearToDate" whenGenerated="20261229;090728">
+      <AccountInformation accountId="U0000000" stateResidentialAddress="CH-AG"/>
+      <CashReport/>
+      <OpenPositions>
+        <OpenPosition currency="USD" assetCategory="STK" symbol="IBKR" description="INTERACTIVE BROKERS GRO-CL A" conid="43645865" position="2.2485" positionValue="183.97" reportDate="20261228" isin="US45841N1072"/>
+      </OpenPositions>
+      <Trades/>
+      <CorporateActions>
+</CorporateActions>
+      <StockGrantActivities>
+        <StockGrantActivity isin="US45841N1072" awardDate="20260629" vestingDate="20270629" quantity="0.11"/>
+        <StockGrantActivity isin="US45841N1072" awardDate="20260728" vestingDate="20270728" quantity="0.1059"/>
+        <StockGrantActivity isin="US45841N1072" awardDate="20260831" vestingDate="20270831" quantity="0.1032"/>
+        <StockGrantActivity isin="US45841N1072" awardDate="20260929" vestingDate="20270929" quantity="0.1105"/>
+        <StockGrantActivity isin="US45841N1072" awardDate="20261029" vestingDate="20271029" quantity="0.1157"/>
+        <StockGrantActivity isin="US45841N1072" awardDate="20261130" vestingDate="20271130" quantity="0.1223"/>
+        <StockGrantActivity isin="US45841N1072" awardDate="20261216" vestingDate="20271216" quantity="0.7669"/>
+        <StockGrantActivity isin="US45841N1072" awardDate="20260424" vestingDate="20270423" quantity="0.5596"/>
+        <StockGrantActivity isin="US45841N1072" awardDate="20260430" vestingDate="20270430" quantity="0.1316"/>
+        <StockGrantActivity isin="US45841N1072" awardDate="20260529" vestingDate="20270528" quantity="0.1228"/>
+      </StockGrantActivities>
+      <CashTransactions>
+        <CashTransaction currency="USD" assetCategory="STK" symbol="IBKR" description="IBKR(US45841N1072) PAYMENT IN LIEU OF DIVIDEND - US TAX" conid="43645865" isin="US45841N1072" dateTime="20260612;202000" amount="-0.01" type="Withholding Tax"/>
+        <CashTransaction currency="USD" assetCategory="STK" symbol="IBKR" description="IBKR(US45841N1072) PAYMENT IN LIEU OF DIVIDEND - US TAX" conid="43645865" isin="US45841N1072" dateTime="20260914;202000" amount="-0.02" type="Withholding Tax"/>
+        <CashTransaction currency="USD" assetCategory="STK" symbol="IBKR" description="IBKR(US45841N1072) PAYMENT IN LIEU OF DIVIDEND - US TAX" conid="43645865" isin="US45841N1072" dateTime="20261214;202000" amount="-0.03" type="Withholding Tax"/>
+        <CashTransaction currency="USD" assetCategory="STK" symbol="IBKR" description="IBKR(US45841N1072) PAYMENT IN LIEU OF DIVIDEND (Ordinary Dividend)" conid="43645865" isin="US45841N1072" dateTime="20260612;202000" amount="0.07" type="Payment In Lieu Of Dividends"/>
+        <CashTransaction currency="USD" assetCategory="STK" symbol="IBKR" description="IBKR(US45841N1072) PAYMENT IN LIEU OF DIVIDEND (Ordinary Dividend)" conid="43645865" isin="US45841N1072" dateTime="20260914;202000" amount="0.1" type="Payment In Lieu Of Dividends"/>
+        <CashTransaction currency="USD" assetCategory="STK" symbol="IBKR" description="IBKR(US45841N1072) PAYMENT IN LIEU OF DIVIDEND (Ordinary Dividend)" conid="43645865" isin="US45841N1072" dateTime="20261214;202000" amount="0.22" type="Payment In Lieu Of Dividends"/>
+      </CashTransactions>
+      <Transfers>
+</Transfers>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>

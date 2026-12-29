@@ -124,6 +124,7 @@ TRANSLATIONS = {
     "reverse_stock_split": "Regroupement d'actions",
     "distribution": "Distribution",
     "stock_dividend": "Dividende en actions",
+    "stock_grant": "Actions bonus",
     "other_monetary_benefits": "Autres avantages monétaires",
     "premium_agio": "Prime/Agio",
     "taxable_income_from_accumulating_fund": "Revenus imposables du fonds d'accumulation",
