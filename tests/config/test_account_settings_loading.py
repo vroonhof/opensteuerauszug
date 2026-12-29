@@ -3,7 +3,11 @@
 import pytest
 
 from opensteuerauszug.config.loader import ConfigManager
-from opensteuerauszug.config.models import DegiroAccountSettings, MssbAccountSettings
+from opensteuerauszug.config.models import (
+    DegiroAccountSettings,
+    MssbAccountSettings,
+    YuhAccountSettings,
+)
 
 CONFIG_TEMPLATE = """
 [general]
@@ -48,7 +52,21 @@ def test_mssb_account_section_resolves_to_mssb_settings(tmp_path):
     assert settings.canton == "ZH"
 
 
-@pytest.mark.parametrize("broker", ["schwab", "ibkr", "fidelity", "degiro", "mssb"])
+def test_yuh_account_section_resolves_to_yuh_settings(tmp_path):
+    """A [brokers.yuh.accounts.*] section resolves to YuhAccountSettings."""
+    manager = _config_manager(tmp_path, "yuh")
+
+    settings = manager.get_account_settings("yuh", "main")
+
+    assert settings.kind == "yuh"
+    assert isinstance(settings.settings, YuhAccountSettings)
+    assert settings.settings.account_number == "12345678"
+    assert settings.settings.full_name == "Max Muster"
+    assert settings.settings.canton == "ZH"
+    assert settings.settings.closing_balances == {}
+
+
+@pytest.mark.parametrize("broker", ["schwab", "ibkr", "fidelity", "degiro", "mssb", "yuh"])
 def test_all_supported_brokers_load_their_accounts(tmp_path, broker):
     manager = _config_manager(tmp_path, broker)
 
@@ -60,5 +78,5 @@ def test_all_supported_brokers_load_their_accounts(tmp_path, broker):
 def test_unknown_broker_reports_the_supported_brokers(tmp_path):
     manager = _config_manager(tmp_path, "unsupported")
 
-    with pytest.raises(ValueError, match="mssb"):
+    with pytest.raises(ValueError, match="yuh"):
         manager.get_account_settings("unsupported", "main")

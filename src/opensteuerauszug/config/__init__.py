@@ -8,6 +8,7 @@ from .models import (
     FidelityAccountSettings,
     DegiroAccountSettings,
     MssbAccountSettings,
+    YuhAccountSettings,
     ConcreteAccountSettings,
 )
 from .loader import ConfigManager
@@ -21,6 +22,7 @@ __all__ = [
     "FidelityAccountSettings",
     "DegiroAccountSettings",
     "MssbAccountSettings",
+    "YuhAccountSettings",
     "ConcreteAccountSettings",
     "ConfigManager",
 ]
