@@ -621,28 +621,6 @@ class CleanupCalculator:
                                     # Update pos_id for subsequent operations in this loop, if needed
                                     pos_id = f"{depot_id}/{security_display_id}"
 
-                        # After enrichment attempt, warn about symbols that still
-                        # lack an ISIN and valor number.  This typically means the
-                        # symbol could not be mapped via the identifiers CSV.
-                        if security.symbol and (
-                            not security.isin
-                            and (not security.valorNumber or security.valorNumber == 0)
-                        ):
-                            warning_msg = (
-                                f"Symbol '{security.symbol}' could not be mapped "
-                                "to an ISIN or Valor number. Add it to the "
-                                "security_identifiers.csv file to fix this."
-                            )
-                            logger.warning("  Security %s: %s", pos_id, warning_msg)
-                            statement.critical_warnings.append(
-                                CriticalWarning(
-                                    category=CriticalWarningCategory.UNMAPPED_SYMBOL,
-                                    message=warning_msg,
-                                    source="CleanupCalculator",
-                                    identifier=security.symbol,
-                                )
-                            )
-
                         full_stock_history: List[SecurityStock] = []
                         if security.stock:
                             original_stock_count = len(security.stock)
@@ -834,16 +812,35 @@ class CleanupCalculator:
                             and not security.payment
                         ):
                             pruned_candidates.add(sec_idx)
+                        elif security.symbol and (
+                            not security.isin
+                            and (not security.valorNumber or security.valorNumber == 0)
+                        ):
+                            # Warn about kept securities that still lack an ISIN and valor number.
+                            # Emitting here avoids spurious warnings for pruned out-of-period
+                            # securities and prevents stripping warnings for the same symbol kept
+                            # in another depot.
+                            warning_msg = (
+                                f"Symbol '{security.symbol}' could not be mapped "
+                                "to an ISIN or Valor number. Add it to the "
+                                "security_identifiers.csv file to fix this."
+                            )
+                            logger.warning("  Security %s: %s", pos_id, warning_msg)
+                            statement.critical_warnings.append(
+                                CriticalWarning(
+                                    category=CriticalWarningCategory.UNMAPPED_SYMBOL,
+                                    message=warning_msg,
+                                    source="CleanupCalculator",
+                                    identifier=security.symbol,
+                                )
+                            )
 
                     # Prune securities whose entire stock/payment history fell outside
                     # the filtered tax period (e.g. first purchased after period_to).
                     if pruned_candidates:
                         kept_securities = []
-                        pruned_symbols = set()
                         for sec_idx, security in enumerate(depot.security):
                             if sec_idx in pruned_candidates:
-                                if security.symbol:
-                                    pruned_symbols.add(security.symbol)
                                 self.modified_fields.append(
                                     f"{depot_id}/{security.symbol or security.securityName} (pruned empty)"
                                 )
@@ -853,15 +850,6 @@ class CleanupCalculator:
                             else:
                                 kept_securities.append(security)
                         depot.security = kept_securities
-                        if pruned_symbols and statement.critical_warnings:
-                            statement.critical_warnings = [
-                                w
-                                for w in statement.critical_warnings
-                                if not (
-                                    w.category == CriticalWarningCategory.UNMAPPED_SYMBOL
-                                    and w.identifier in pruned_symbols
-                                )
-                            ]
         else:
             logger.info("No securities accounts found to process.")
 

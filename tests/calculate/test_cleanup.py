@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Optional, List, Tuple
 
 from opensteuerauszug.calculate.cleanup import CleanupCalculator
+from opensteuerauszug.model.critical_warning import CriticalWarningCategory
 from opensteuerauszug.model.ech0196 import (
     ISINType,
     TaxStatement,
@@ -3551,3 +3552,69 @@ class TestCleanupCalculatorPeriodFilteringAndDeduplication:
         assert len(opening) == 1
         assert opening[0].referenceDate == date(2025, 1, 1)
         assert opening[0].quantity == Decimal("50")
+
+    def test_pruning_out_of_period_security_preserves_unmapped_warning_in_other_depot(self):
+        """Pruning an out-of-period security in one depot must not erase an UNMAPPED_SYMBOL
+        critical warning emitted for an active security with the same symbol in another depot."""
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+
+        active_unmapped = Security(
+            positionId=1,
+            country="US",
+            currency="USD",
+            quotationType="PIECE",
+            securityCategory="SHARE",
+            securityName="UNMAPPED CORP (UNMP)",
+            symbol="UNMP",
+            stock=[
+                create_security_stock(date(2025, 1, 1), Decimal("10"), mutation=False),
+                create_security_stock(date(2026, 1, 1), Decimal("10"), mutation=False),
+            ],
+        )
+        post_period_unmapped = Security(
+            positionId=2,
+            country="US",
+            currency="USD",
+            quotationType="PIECE",
+            securityCategory="SHARE",
+            securityName="UNMAPPED CORP (UNMP)",
+            symbol="UNMP",
+            stock=[
+                create_security_stock(date(2026, 1, 1), Decimal("0"), mutation=False),
+                create_security_stock(date(2026, 6, 15), Decimal("5"), mutation=True, name="Buy"),
+                create_security_stock(date(2026, 12, 17), Decimal("5"), mutation=False),
+            ],
+        )
+        statement = TaxStatement(
+            id="test-cross-depot-unmapped",
+            creationDate=datetime(2025, 12, 31),
+            taxPeriod=2025,
+            periodFrom=period_from,
+            periodTo=period_to,
+            country="CH",
+            canton="ZH",
+            minorVersion=22,
+            client=[Client(clientNumber=ClientNumber("9876-5432"))],
+            institution=Institution(lei=LEIType("TESTLEI1234500000000")),
+            listOfSecurities=ListOfSecurities(
+                depot=[
+                    Depot(depotNumber=DepotNumber("D1"), security=[active_unmapped]),
+                    Depot(depotNumber=DepotNumber("D2"), security=[post_period_unmapped]),
+                ]
+            ),
+        )
+        calculator = CleanupCalculator(
+            period_from, period_to, "SchwabImporter", enable_filtering=True
+        )
+
+        result = calculator.calculate(statement)
+
+        assert [s.symbol for s in result.listOfSecurities.depot[0].security] == ["UNMP"]
+        assert result.listOfSecurities.depot[1].security == []
+        unmapped_warnings = [
+            w
+            for w in result.critical_warnings
+            if w.category == CriticalWarningCategory.UNMAPPED_SYMBOL and w.identifier == "UNMP"
+        ]
+        assert len(unmapped_warnings) == 1
