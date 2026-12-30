@@ -387,6 +387,9 @@
   <da1Rate id="158" country="VN" securityGroup="SHARE" value="5" release="0" nonRecoverable="5"/>
   <da1Rate id="137" country="ZA" securityGroup="BOND" value="15" release="10" nonRecoverable="5"/>
   <da1Rate id="136" country="ZA" securityGroup="SHARE" value="20" release="5" nonRecoverable="15"/>
+  <currencyNote id="567147" valorNumber="121073243" securityGroup="CURRNOTE" securityType="CURRNOTE.TOKEN" securityName="Cardano" securityAppendix="ADA" country="XV" currency="XXX" denomination="1">
+    <yearend id="20156286" quotationType="PIECE" taxValueCHF="0.270049"/>
+  </currencyNote>
   <fund id="468077" valorNumber="4354003" isin="US9220427424" securityGroup="FUND" securityType="FUND.DISTRIBUTION" securityName="Vanguard Total World Stock ETF" institutionId="54526" institutionName="Vanguard Total World Stock ETF" country="US" currency="USD" nominalValue="0">
     <yearend id="20174547" quotationType="PIECE" taxValueCHF="111.754785"/>
     <payment id="6912295" paymentDate="2025-03-25" currency="USD" paymentValue="0.3852" exchangeRate="0.88205" paymentValueCHF="0.33976" sign="(Q)" paymentIdSIX="589098342" exDate="2025-03-21"/>

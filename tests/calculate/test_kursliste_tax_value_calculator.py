@@ -23,6 +23,7 @@ from opensteuerauszug.model.ech0196 import (
 )
 from opensteuerauszug.model.critical_warning import CriticalWarningCategory
 from opensteuerauszug.model.kursliste import (
+    CurrencyNote,
     Fund,
     Kursliste,
     Legend,
@@ -31,6 +32,7 @@ from opensteuerauszug.model.kursliste import (
     PaymentTypeESTV,
     Share,
     SecurityGroupESTV,
+    SecurityTypeESTV,
 )
 from tests.utils.samples import get_sample_files
 
@@ -2570,3 +2572,73 @@ def test_kursliste_calculator_fails_on_bond_security(kursliste_manager):
 
     assert "Bonds are not supported" in str(excinfo.value)
     assert "#262" in str(excinfo.value)
+
+
+def _token_kursliste_manager() -> KurslisteManager:
+    kursliste = Kursliste(
+        version="2.2.0.0",
+        creationDate=datetime(2025, 1, 1),
+        year=2025,
+        currencyNotes=[
+            CurrencyNote(
+                id=1,
+                securityName="Token AAA",
+                securityAppendix="AAA",
+                valorNumber=910001,
+                securityGroup=SecurityGroupESTV.CURRNOTE,
+                securityType=SecurityTypeESTV.CURRNOTE_TOKEN,
+                currency="CHF",
+                denomination=1,
+                institutionId=1,
+                institutionName="Inst",
+            )
+        ],
+    )
+    manager = KurslisteManager()
+    manager.kurslisten[2025] = KurslisteAccessor([kursliste], 2025)
+    return manager
+
+
+def _security_with_symbol(category: str) -> Security:
+    return Security(
+        country="XV",
+        securityName="AAA",
+        symbol="AAA",
+        positionId=1,
+        currency="CHF",
+        quotationType="PIECE",
+        securityCategory=category,
+        stock=[
+            SecurityStock(
+                referenceDate=date(2025, 1, 1),
+                mutation=False,
+                quotationType="PIECE",
+                quantity=Decimal("2"),
+                balanceCurrency="CHF",
+            )
+        ],
+    )
+
+
+def test_handle_security_finds_a_token_without_isin_or_valor_by_its_ticker():
+    manager = _token_kursliste_manager()
+    calc = KurslisteTaxValueCalculator(
+        mode=CalculationMode.FILL, exchange_rate_provider=KurslisteExchangeRateProvider(manager)
+    )
+    sec = _security_with_symbol("CURRNOTE")
+
+    calc._handle_Security(sec, "sec")
+
+    assert sec.valorNumber == 910001
+
+
+def test_handle_security_does_not_look_up_other_categories_by_ticker():
+    manager = _token_kursliste_manager()
+    calc = KurslisteTaxValueCalculator(
+        mode=CalculationMode.FILL, exchange_rate_provider=KurslisteExchangeRateProvider(manager)
+    )
+    sec = _security_with_symbol("SHARE")
+
+    calc._handle_Security(sec, "sec")
+
+    assert sec.valorNumber is None

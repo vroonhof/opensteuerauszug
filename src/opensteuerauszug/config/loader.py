@@ -20,6 +20,7 @@ from .models import (
     CalculateSettings,
     GeneralSettings,
     MssbAccountSettings,
+    SwissquoteAccountSettings,
 )
 
 logger = logging.getLogger(__name__)
@@ -255,6 +256,9 @@ class ConfigManager:
         elif broker_name.lower() == "mssb":
             specific_settings = MssbAccountSettings(**current_config)
             kind_literal = "mssb"
+        elif broker_name.lower() == "swissquote":
+            specific_settings = SwissquoteAccountSettings(**current_config)
+            kind_literal = "swissquote"
         # Example for future expansion:
         # elif broker_name.lower() == "ubs":
         #     specific_settings = UBSAccountSettings(**current_config)
@@ -280,7 +284,8 @@ class ConfigManager:
             # For now, let's assume "schwab" is the only configured one.
             raise ValueError(
                 f"Unsupported broker type for specific settings: {broker_name}. "
-                "Supported brokers are 'schwab', 'ibkr', 'fidelity', 'degiro' and 'mssb'."
+                "Supported brokers are 'schwab', 'ibkr', 'fidelity', 'degiro', 'mssb' "
+                "and 'swissquote'."
             )
 
         try:

@@ -5,6 +5,7 @@ from datetime import date, datetime
 from opensteuerauszug.core.kursliste_accessor import KurslisteAccessor
 from opensteuerauszug.core.kursliste_db_reader import KurslisteDBReader
 from opensteuerauszug.model.kursliste import (
+    CurrencyNote,
     Kursliste,
     Share,
     Bond,
@@ -463,3 +464,45 @@ def xml_accessor_wrong_year(xml_kursliste_list_fixture):
 def test_security_lookup_xml_wrong_tax_year_context(xml_accessor_wrong_year):
     assert xml_accessor_wrong_year.get_security_by_valor(900100) is None
     assert len(xml_accessor_wrong_year.get_securities_by_isin("GB0123456789")) == 0
+
+
+def _token(id: int, ticker: str, valor: int) -> CurrencyNote:
+    return CurrencyNote(
+        id=id,
+        securityName=f"Token {ticker}",
+        securityAppendix=ticker,
+        valorNumber=valor,
+        securityGroup=SecurityGroupESTV.CURRNOTE,
+        securityType=SecurityTypeESTV.CURRNOTE_TOKEN,
+        currency="CHF",
+        denomination=1,
+        institutionId=1,
+        institutionName="Inst",
+    )
+
+
+@pytest.fixture
+def token_accessor():
+    kl = Kursliste(
+        version="2.0.0.0",
+        creationDate=datetime.now(),
+        year=TAX_YEAR,
+        currencyNotes=[
+            _token(10, "AAA", 910001),
+            _token(11, "DUP", 910002),
+            _token(12, "DUP", 910003),
+        ],
+    )
+    return KurslisteAccessor([kl], TAX_YEAR)
+
+
+def test_get_token_by_symbol_finds_the_token_by_its_ticker(token_accessor):
+    token = token_accessor.get_token_by_symbol("AAA")
+
+    assert token is not None
+    assert token.valorNumber == 910001
+
+
+def test_get_token_by_symbol_returns_none_for_unknown_or_ambiguous_ticker(token_accessor):
+    assert token_accessor.get_token_by_symbol("ZZZ") is None
+    assert token_accessor.get_token_by_symbol("DUP") is None

@@ -88,6 +88,19 @@ class KurslisteAccessor:
         return None
 
     @lru_cache(maxsize=None)
+    def get_token_by_symbol(self, symbol: str) -> Optional[Security]:
+        """
+        Finds the crypto token whose ticker is the symbol for the accessor's tax_year.
+        Returns None if no token or more than one token has this ticker.
+        Result is cached.
+        """
+        reader = self._get_db_reader()
+        if reader is None:
+            return None
+        tokens = reader.find_tokens_by_symbol(symbol, self.tax_year)
+        return tokens[0] if len(tokens) == 1 else None
+
+    @lru_cache(maxsize=None)
     def get_securities_by_valor(self, valor_number: int) -> List[Security]:
         """
         Finds all securities by VALOR number for the accessor's tax_year.
