@@ -54,6 +54,12 @@ IBKR_ASSET_CATEGORY_TO_ECH_SECURITY_CATEGORY: Final[Dict[str, SecurityCategory]]
     "FUND": "FUND",
 }
 
+# IBKR's referral / reward program awards IBKR shares that participate in
+# holdings and dividends from awardDate rather than vestingDate. Other stock
+# grant programs (e.g. employee RSUs) have different holding/tax semantics,
+# so we fail loudly until real-world samples are validated.
+SUPPORTED_IBKR_STOCK_GRANT_ISIN: Final[str] = "US45841N1072"
+
 
 def is_summary_level(entry: object) -> bool:
     """Return True when an entry is marked with levelOfDetail SUMMARY."""
@@ -1008,6 +1014,104 @@ class IbkrImporter:
                             amount=amount,
                         )
                         processed_cash_positions[cash_pos_key]['payments'].append(bank_payment)
+
+        # --- Process Stock Grants ---
+        # Resolve sparse grant rows after all statements have supplied security metadata.
+        for stmt in all_flex_statements:
+            if not stmt.StockGrantActivities:
+                continue
+            account_id = self._get_required_field(stmt, 'accountId', 'FlexStatement')
+            for grant in stmt.StockGrantActivities:
+                if should_skip_pseudo_account_entry(grant):
+                    logger.info(
+                        "Skipping StockGrantActivity entry with pseudo accountId in account %s",
+                        account_id,
+                    )
+                    continue
+
+                if grant.isin is not None and grant.isin != SUPPORTED_IBKR_STOCK_GRANT_ISIN:
+                    raise ValueError(
+                        f"Unsupported StockGrantActivity ISIN '{grant.isin}' in account {account_id}: "
+                        f"only IBKR referral shares ({SUPPORTED_IBKR_STOCK_GRANT_ISIN}) are currently supported."
+                    )
+
+                matching_positions = [
+                    position
+                    for position in processed_security_positions
+                    if position.depot == account_id
+                    and (
+                        position.symbol == str(grant.conid)
+                        if grant.conid is not None
+                        else grant.isin is not None and position.isin == grant.isin
+                    )
+                ]
+                if len(matching_positions) != 1:
+                    raise ValueError(
+                        f"Cannot uniquely resolve StockGrantActivity for account {account_id}, "
+                        f"conid={grant.conid}, isin={grant.isin}: "
+                        f"found {len(matching_positions)} matching securities."
+                    )
+                sec_pos = matching_positions[0]
+                if sec_pos.isin != SUPPORTED_IBKR_STOCK_GRANT_ISIN:
+                    raise ValueError(
+                        f"Unsupported StockGrantActivity for security {sec_pos.get_processing_identifier()} "
+                        f"(ISIN={sec_pos.isin}): only IBKR referral shares "
+                        f"({SUPPORTED_IBKR_STOCK_GRANT_ISIN}) are currently supported."
+                    )
+                data = processed_security_positions[sec_pos]
+                currency = (
+                    grant.currency
+                    or next((s.balanceCurrency for s in data['stocks'] if s.balanceCurrency), None)
+                    or next((p.amountCurrency for p in data['payments'] if p.amountCurrency), None)
+                )
+                if currency is None:
+                    raise ValueError(
+                        f"Cannot determine currency for StockGrantActivity {sec_pos.get_processing_identifier()}."
+                    )
+
+                quantity = self._to_decimal(
+                    self._get_required_field(grant, 'quantity', 'StockGrantActivity'),
+                    'quantity',
+                    f"StockGrantActivity {sec_pos.get_processing_identifier()}",
+                )
+
+                # Prefer reportDate (which equals awardDate for awards and gives the
+                # return date for clawbacks). Referral shares participate in holdings
+                # from award, not from vesting.
+                if grant.reportDate is not None:
+                    reference_date = grant.reportDate
+                elif quantity < Decimal(0):
+                    raise ValueError(
+                        f"Missing 'reportDate' for negative-quantity StockGrantActivity "
+                        f"({quantity}) in {sec_pos.get_processing_identifier()}; "
+                        "cannot use 'awardDate' for a grant return."
+                    )
+                else:
+                    reference_date = self._get_required_field(
+                        grant, 'awardDate', 'StockGrantActivity'
+                    )
+
+                unit_price: Optional[Decimal] = None
+                if grant.price is not None:
+                    parsed_price = self._to_decimal(
+                        grant.price,
+                        'price',
+                        f"StockGrantActivity {sec_pos.get_processing_identifier()}",
+                    )
+                    if parsed_price != Decimal(0):
+                        unit_price = parsed_price
+
+                activity_description = (grant.activityDescription or "").strip()
+                stock_mutation = SecurityStock(
+                    referenceDate=reference_date,
+                    mutation=True,
+                    quantity=quantity,
+                    unitPrice=unit_price,
+                    name=activity_description or get_text("stock_grant", self.render_language),
+                    balanceCurrency=currency,
+                    quotationType="PIECE",
+                )
+                data['stocks'].append(stock_mutation)
 
         # --- Process Corrections Flex Files ---
         # Import withholding-tax corrections from a post-year-end flex export.
