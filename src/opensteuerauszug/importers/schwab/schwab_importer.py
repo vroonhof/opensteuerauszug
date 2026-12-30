@@ -280,6 +280,13 @@ class SchwabImporter:
         """
         # Track known position dates for each depot
         depot_position_dates = {}
+        # Track complete brokerage position snapshots (from PositionExtractor CSVs):
+        # depot -> {statement_date -> set of symbols present in the snapshot}.
+        # Any security in the same depot that is absent from a complete snapshot
+        # had a 0 balance on that snapshot date.
+        complete_position_snapshots: Dict[str, Dict[date, set]] = defaultdict(
+            lambda: defaultdict(set)
+        )
         # Track covered date ranges for each depot (using DateRangeCoverage)
         depot_coverage = {}
         # Collect all positions for common post-processing
@@ -396,8 +403,11 @@ class SchwabImporter:
                     if depot not in depot_position_dates:
                         depot_position_dates[depot] = set()
                     depot_position_dates[depot].add(statement_date)
+                    present_symbols = complete_position_snapshots[depot][statement_date]
                     # print(f"Extracted positions from {filename}: {positions}")
                     for pos, stock in positions:
+                        if isinstance(pos, SecurityPosition) and pos.symbol:
+                            present_symbols.add(pos.symbol)
                         all_positions.append((pos, stock, None))
                 else:
                     # If primary fails, try FallbackPositionExtractor
@@ -501,6 +511,32 @@ class SchwabImporter:
                     current_payments.extend(payments)
                 else:
                     current_payments.append(payments)
+
+        # For securities in a depot with a complete brokerage Positions CSV snapshot,
+        # absence from the snapshot means a 0 balance on that snapshot date.
+        for pos_obj, (current_stocks, _) in position_map.items():
+            if (
+                isinstance(pos_obj, SecurityPosition)
+                and pos_obj.depot in complete_position_snapshots
+            ):
+                existing_balance_dates = {s.referenceDate for s in current_stocks if not s.mutation}
+                for snap_date, present_symbols in complete_position_snapshots[
+                    pos_obj.depot
+                ].items():
+                    if (
+                        pos_obj.symbol not in present_symbols
+                        and snap_date not in existing_balance_dates
+                        and is_date_in_valid_transaction_range(snap_date, max_ranges[pos_obj.depot])
+                    ):
+                        current_stocks.append(
+                            SecurityStock(
+                                referenceDate=snap_date,
+                                mutation=False,
+                                quotationType="PIECE",
+                                quantity=Decimal("0"),
+                                balanceCurrency="USD",
+                            )
+                        )
 
         tax_year = self.period_from.year
 
