@@ -124,7 +124,7 @@ TRANSLATIONS = {
     "reverse_stock_split": "Reverse Stock Split",
     "distribution": "Distribution",
     "stock_dividend": "Stock Dividend",
-    "stock_grant": "Bonus shares",
+    "stock_grant": "Bonus Shares (Reward Program)",
     "other_monetary_benefits": "Other Monetary Benefits",
     "premium_agio": "Premium/Agio",
     "taxable_income_from_accumulating_fund": "Taxable Income from Accumulating Fund",

@@ -71,13 +71,14 @@ It is crucial that the Flex Query covers the **entire tax year** and is in **XML
 
 ### Optional: Stock Grant Activities (`StockGrantActivities`)
 
-Include this section if you received referral shares during the tax year so their acquisition dates are imported correctly. It is not needed if you received no referral shares.
+Include this section if you received Interactive Brokers referral / reward program shares (`US45841N1072`) during the tax year so their acquisition dates are imported correctly. It is not needed if you received no referral shares.
 
-*   Records increases in holdings on `awardDate`, not `vestingDate`.
-*   Critical fields per grant: `awardDate`, `quantity`, and `conid` or `isin`.
+*   **Restricted to IBKR referral shares (`US45841N1072`)**: Using `awardDate` (rather than `vestingDate`) as the holding and dividend start date is specific to IBKR's referral / reward program. Grants for any other ISIN (such as employer RSUs managed at IBKR) raise an error so they are not silently imported with incorrect dates or tax semantics.
+*   Uses `reportDate` when present (which matches `awardDate` for awards and gives the return date for clawbacks/returns), falling back to `awardDate` for positive-quantity awards when `reportDate` is omitted. Negative-quantity returns require `reportDate`.
+*   Critical fields per grant: `awardDate`, `quantity`, `conid` or `isin`, and `reportDate` (recommended, and required for returns).
 *   Grants are matched to a security in the same account; missing contract and currency details are taken from the other exported sections.
-*   Optional field: `activityDescription` ("Activity Description") supplies the transaction label. If omitted, a localized "Bonus shares" label is used.
-*   This support is verified with referral share awards and records holding changes only; it does not determine the award's tax treatment. Employee awards, vesting-only events, and returns have not been validated.
+*   Optional fields: `activityDescription` ("Activity Description") supplies the transaction label (falling back to a localized *"Bonus Shares (Reward Program)"* label), and `price` populates the mutation unit price when present and non-zero.
+*   This support records holding changes only; it does not book or determine income tax treatment for the share awards themselves.
 
 ## Configuration (`config.toml`)
 

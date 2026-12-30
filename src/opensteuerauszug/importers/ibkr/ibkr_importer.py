@@ -54,6 +54,12 @@ IBKR_ASSET_CATEGORY_TO_ECH_SECURITY_CATEGORY: Final[Dict[str, SecurityCategory]]
     "FUND": "FUND",
 }
 
+# IBKR's referral / reward program awards IBKR shares that participate in
+# holdings and dividends from awardDate rather than vestingDate. Other stock
+# grant programs (e.g. employee RSUs) have different holding/tax semantics,
+# so we fail loudly until real-world samples are validated.
+SUPPORTED_IBKR_STOCK_GRANT_ISIN: Final[str] = "US45841N1072"
+
 
 def is_summary_level(entry: object) -> bool:
     """Return True when an entry is marked with levelOfDetail SUMMARY."""
@@ -1012,6 +1018,8 @@ class IbkrImporter:
         # --- Process Stock Grants ---
         # Resolve sparse grant rows after all statements have supplied security metadata.
         for stmt in all_flex_statements:
+            if not stmt.StockGrantActivities:
+                continue
             account_id = self._get_required_field(stmt, 'accountId', 'FlexStatement')
             for grant in stmt.StockGrantActivities:
                 if should_skip_pseudo_account_entry(grant):
@@ -1020,6 +1028,12 @@ class IbkrImporter:
                         account_id,
                     )
                     continue
+
+                if grant.isin is not None and grant.isin != SUPPORTED_IBKR_STOCK_GRANT_ISIN:
+                    raise ValueError(
+                        f"Unsupported StockGrantActivity ISIN '{grant.isin}' in account {account_id}: "
+                        f"only IBKR referral shares ({SUPPORTED_IBKR_STOCK_GRANT_ISIN}) are currently supported."
+                    )
 
                 matching_positions = [
                     position
@@ -1038,6 +1052,12 @@ class IbkrImporter:
                         f"found {len(matching_positions)} matching securities."
                     )
                 sec_pos = matching_positions[0]
+                if sec_pos.isin != SUPPORTED_IBKR_STOCK_GRANT_ISIN:
+                    raise ValueError(
+                        f"Unsupported StockGrantActivity for security {sec_pos.get_processing_identifier()} "
+                        f"(ISIN={sec_pos.isin}): only IBKR referral shares "
+                        f"({SUPPORTED_IBKR_STOCK_GRANT_ISIN}) are currently supported."
+                    )
                 data = processed_security_positions[sec_pos]
                 currency = (
                     grant.currency
@@ -1049,18 +1069,45 @@ class IbkrImporter:
                         f"Cannot determine currency for StockGrantActivity {sec_pos.get_processing_identifier()}."
                     )
 
-                # Referral shares participate in holdings from award, not from vesting.
-                stock_mutation = SecurityStock(
-                    referenceDate=self._get_required_field(
+                quantity = self._to_decimal(
+                    self._get_required_field(grant, 'quantity', 'StockGrantActivity'),
+                    'quantity',
+                    f"StockGrantActivity {sec_pos.get_processing_identifier()}",
+                )
+
+                # Prefer reportDate (which equals awardDate for awards and gives the
+                # return date for clawbacks). Referral shares participate in holdings
+                # from award, not from vesting.
+                if grant.reportDate is not None:
+                    reference_date = grant.reportDate
+                elif quantity < Decimal(0):
+                    raise ValueError(
+                        f"Missing 'reportDate' for negative-quantity StockGrantActivity "
+                        f"({quantity}) in {sec_pos.get_processing_identifier()}; "
+                        "cannot use 'awardDate' for a grant return."
+                    )
+                else:
+                    reference_date = self._get_required_field(
                         grant, 'awardDate', 'StockGrantActivity'
-                    ),
-                    mutation=True,
-                    quantity=self._to_decimal(
-                        self._get_required_field(grant, 'quantity', 'StockGrantActivity'),
-                        'quantity',
+                    )
+
+                unit_price: Optional[Decimal] = None
+                if grant.price is not None:
+                    parsed_price = self._to_decimal(
+                        grant.price,
+                        'price',
                         f"StockGrantActivity {sec_pos.get_processing_identifier()}",
-                    ),
-                    name=grant.activityDescription or get_text("stock_grant", self.render_language),
+                    )
+                    if parsed_price != Decimal(0):
+                        unit_price = parsed_price
+
+                activity_description = (grant.activityDescription or "").strip()
+                stock_mutation = SecurityStock(
+                    referenceDate=reference_date,
+                    mutation=True,
+                    quantity=quantity,
+                    unitPrice=unit_price,
+                    name=activity_description or get_text("stock_grant", self.render_language),
                     balanceCurrency=currency,
                     quotationType="PIECE",
                 )

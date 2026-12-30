@@ -870,7 +870,7 @@ def test_stock_grants_increase_holdings_on_award_dates():
         (date(2026, 11, 30), Decimal("0.1223")),
         (date(2026, 12, 16), Decimal("0.7669")),
     ]
-    assert all(s.name == "Bonusaktien" for s in security.stock if s.mutation)
+    assert all(s.name == "Bonusaktien (Reward Program)" for s in security.stock if s.mutation)
 
     reconciler = PositionReconciler(security.stock)
     for reference_date, quantity in [
@@ -885,6 +885,195 @@ def test_stock_grants_increase_holdings_on_award_dates():
         position = reconciler.synthesize_position_at_date(reference_date)
         assert position is not None
         assert position.quantity == quantity
+
+
+def test_stock_grant_matches_by_conid_and_preserves_description_and_price(tmp_path):
+    xml_path = tmp_path / "grants_conid.xml"
+    xml_path.write_text(
+        """<?xml version='1.0' encoding='UTF-8'?>
+<FlexQueryResponse queryName="Test" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement accountId="U0000000" fromDate="20260101" toDate="20261231" period="Year" whenGenerated="20261231;100000">
+      <OpenPositions>
+        <OpenPosition currency="USD" assetCategory="STK" symbol="IBKR" description="INTERACTIVE BROKERS GRO-CL A" conid="43645865" position="0.75" reportDate="20261231" isin="US45841N1072"/>
+      </OpenPositions>
+      <StockGrantActivities>
+        <StockGrantActivity conid="43645865" reportDate="20260424" awardDate="20260424" vestingDate="20270424" quantity="0.5" price="88.79" activityDescription="Stock Award Grant for Cash Deposit"/>
+        <StockGrantActivity conid="43645865" awardDate="20260515" vestingDate="20270515" quantity="0.25" price="0" activityDescription="   "/>
+      </StockGrantActivities>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>
+""",
+        encoding="utf-8",
+    )
+
+    importer = IbkrImporter(
+        period_from=date(2026, 1, 1),
+        period_to=date(2026, 12, 31),
+        account_settings_list=[],
+        render_language="en",
+    )
+    statement = importer.import_files([str(xml_path)])
+    assert statement.listOfSecurities is not None
+    security = statement.listOfSecurities.depot[0].security[0]
+    mutations = [s for s in security.stock if s.mutation]
+    assert [(m.referenceDate, m.quantity, m.unitPrice, m.name) for m in mutations] == [
+        (date(2026, 4, 24), Decimal("0.5"), Decimal("88.79"), "Stock Award Grant for Cash Deposit"),
+        (date(2026, 5, 15), Decimal("0.25"), None, "Bonus Shares (Reward Program)"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "grant_attrs",
+    [
+        'isin="US0378331005" awardDate="20260424" quantity="1"',
+        'conid="265598" awardDate="20260424" quantity="1"',
+    ],
+)
+def test_stock_grant_rejects_unsupported_isin(tmp_path, grant_attrs):
+    xml_path = tmp_path / "grants_unsupported_isin.xml"
+    xml_path.write_text(
+        f"""<?xml version='1.0' encoding='UTF-8'?>
+<FlexQueryResponse queryName="Test" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement accountId="U0000000" fromDate="20260101" toDate="20261231" period="Year" whenGenerated="20261231;100000">
+      <OpenPositions>
+        <OpenPosition currency="USD" assetCategory="STK" symbol="AAPL" description="APPLE INC" conid="265598" position="1" reportDate="20261231" isin="US0378331005"/>
+      </OpenPositions>
+      <StockGrantActivities>
+        <StockGrantActivity {grant_attrs}/>
+      </StockGrantActivities>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>
+""",
+        encoding="utf-8",
+    )
+
+    importer = IbkrImporter(
+        period_from=date(2026, 1, 1),
+        period_to=date(2026, 12, 31),
+        account_settings_list=[],
+    )
+    with pytest.raises(ValueError, match="US45841N1072"):
+        importer.import_files([str(xml_path)])
+
+
+def test_stock_grant_uses_report_date_for_return_and_rejects_return_without_report_date(tmp_path):
+    return_with_report_date = tmp_path / "grant_return.xml"
+    return_with_report_date.write_text(
+        """<?xml version='1.0' encoding='UTF-8'?>
+<FlexQueryResponse queryName="Test" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement accountId="U0000000" fromDate="20260101" toDate="20261231" period="Year" whenGenerated="20261231;100000">
+      <OpenPositions>
+        <OpenPosition currency="USD" assetCategory="STK" symbol="IBKR" description="INTERACTIVE BROKERS GRO-CL A" conid="43645865" position="0.5" reportDate="20261231" isin="US45841N1072"/>
+      </OpenPositions>
+      <StockGrantActivities>
+        <StockGrantActivity isin="US45841N1072" reportDate="20260601" awardDate="20251001" vestingDate="20261001" quantity="-0.5"/>
+      </StockGrantActivities>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>
+""",
+        encoding="utf-8",
+    )
+
+    importer = IbkrImporter(
+        period_from=date(2026, 1, 1),
+        period_to=date(2026, 12, 31),
+        account_settings_list=[],
+    )
+    statement = importer.import_files([str(return_with_report_date)])
+    assert statement.listOfSecurities is not None
+    security = statement.listOfSecurities.depot[0].security[0]
+    mutations = [s for s in security.stock if s.mutation]
+    assert [(m.referenceDate, m.quantity) for m in mutations] == [
+        (date(2026, 6, 1), Decimal("-0.5")),
+    ]
+
+    reconciler = PositionReconciler(security.stock)
+    opening_pos = reconciler.synthesize_position_at_date(date(2026, 1, 1))
+    after_return_pos = reconciler.synthesize_position_at_date(date(2026, 6, 2))
+    assert opening_pos is not None
+    assert after_return_pos is not None
+    assert opening_pos.quantity == Decimal("1.0")
+    assert after_return_pos.quantity == Decimal("0.5")
+
+    return_without_report_date = tmp_path / "grant_return_missing_report_date.xml"
+    return_without_report_date.write_text(
+        """<?xml version='1.0' encoding='UTF-8'?>
+<FlexQueryResponse queryName="Test" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement accountId="U0000000" fromDate="20260101" toDate="20261231" period="Year" whenGenerated="20261231;100000">
+      <OpenPositions>
+        <OpenPosition currency="USD" assetCategory="STK" symbol="IBKR" description="INTERACTIVE BROKERS GRO-CL A" conid="43645865" position="0.5" reportDate="20261231" isin="US45841N1072"/>
+      </OpenPositions>
+      <StockGrantActivities>
+        <StockGrantActivity isin="US45841N1072" awardDate="20251001" vestingDate="20261001" quantity="-0.5"/>
+      </StockGrantActivities>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="reportDate"):
+        importer.import_files([str(return_without_report_date)])
+
+
+def test_stock_grant_rejects_unmatched_ambiguous_and_cross_account_securities(tmp_path):
+    cross_account_xml = tmp_path / "grants_cross_account.xml"
+    cross_account_xml.write_text(
+        """<?xml version='1.0' encoding='UTF-8'?>
+<FlexQueryResponse queryName="Test" type="AF">
+  <FlexStatements count="2">
+    <FlexStatement accountId="U1111111" fromDate="20260101" toDate="20261231" period="Year" whenGenerated="20261231;100000">
+      <StockGrantActivities>
+        <StockGrantActivity isin="US45841N1072" awardDate="20260424" quantity="0.5"/>
+      </StockGrantActivities>
+    </FlexStatement>
+    <FlexStatement accountId="U2222222" fromDate="20260101" toDate="20261231" period="Year" whenGenerated="20261231;100000">
+      <OpenPositions>
+        <OpenPosition currency="USD" assetCategory="STK" symbol="IBKR" description="INTERACTIVE BROKERS GRO-CL A" conid="43645865" position="0.5" reportDate="20261231" isin="US45841N1072"/>
+      </OpenPositions>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>
+""",
+        encoding="utf-8",
+    )
+
+    importer = IbkrImporter(
+        period_from=date(2026, 1, 1),
+        period_to=date(2026, 12, 31),
+        account_settings_list=[],
+    )
+    with pytest.raises(ValueError, match="found 0 matching securities"):
+        importer.import_files([str(cross_account_xml)])
+
+    ambiguous_xml = tmp_path / "grants_ambiguous.xml"
+    ambiguous_xml.write_text(
+        """<?xml version='1.0' encoding='UTF-8'?>
+<FlexQueryResponse queryName="Test" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement accountId="U1111111" fromDate="20260101" toDate="20261231" period="Year" whenGenerated="20261231;100000">
+      <OpenPositions>
+        <OpenPosition currency="USD" assetCategory="STK" symbol="IBKR" description="INTERACTIVE BROKERS GRO-CL A" conid="43645865" position="0.5" reportDate="20261231" isin="US45841N1072"/>
+        <OpenPosition currency="EUR" assetCategory="STK" symbol="IBKR.EU" description="INTERACTIVE BROKERS GRO-CL A" conid="99999999" position="1.0" reportDate="20261231" isin="US45841N1072"/>
+      </OpenPositions>
+      <StockGrantActivities>
+        <StockGrantActivity isin="US45841N1072" awardDate="20260424" quantity="0.5"/>
+      </StockGrantActivities>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="found 2 matching securities"):
+        importer.import_files([str(ambiguous_xml)])
 
 
 def test_open_position_only_no_mutations(sample_ibkr_settings):
