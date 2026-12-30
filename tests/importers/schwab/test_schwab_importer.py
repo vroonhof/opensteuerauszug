@@ -1194,5 +1194,318 @@ class TestSchwabImporterRealWorldRegressions(unittest.TestCase):
         self.assertEqual(balances[date(2026, 12, 17)], Decimal("10"))
 
 
+class TestSchwabImporterOverlapValidation(unittest.TestCase):
+    """Tests that overlapping Schwab JSON exports verify consistency instead of silently dropping data."""
+
+    def _default_awards_settings(self):
+        return [
+            SchwabAccountSettings(
+                canton="ZH",
+                full_name="Alice Example",
+                account_number="AWARDS",
+                broker_name="schwab",
+                account_name_alias="awards",
+            )
+        ]
+
+    def test_conflicting_eac_json_exports_covering_same_date_range_raises_error(self):
+        """Two separate EAC JSON exports for different stocks covering the same date range
+        must raise ValueError rather than silently skipping the second file."""
+        import json
+        import tempfile
+
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+
+        eac_acme = {
+            "FromDate": "01/01/2025",
+            "ToDate": "12/31/2025",
+            "Transactions": [
+                {
+                    "Date": "03/15/2025",
+                    "Action": "Deposit",
+                    "Symbol": "ACME",
+                    "Quantity": "25",
+                    "Description": "RS",
+                    "Amount": None,
+                    "TransactionDetails": [],
+                },
+                {
+                    "Date": "06/15/2025",
+                    "Action": "Dividend",
+                    "Symbol": "ACME",
+                    "Quantity": None,
+                    "Description": "Credit",
+                    "Amount": "$10.00",
+                    "TransactionDetails": [],
+                },
+                {
+                    "Date": "06/15/2025",
+                    "Action": "Tax Withholding",
+                    "Symbol": "ACME",
+                    "Quantity": None,
+                    "Description": "Debit",
+                    "Amount": "-$1.50",
+                    "TransactionDetails": [],
+                },
+            ],
+        }
+        eac_beta = {
+            "FromDate": "01/01/2025",
+            "ToDate": "12/31/2025",
+            "Transactions": [
+                {
+                    "Date": "04/10/2025",
+                    "Action": "Deposit",
+                    "Symbol": "BETA",
+                    "Quantity": "50",
+                    "Description": "RS",
+                    "Amount": None,
+                    "TransactionDetails": [],
+                },
+                {
+                    "Date": "09/10/2025",
+                    "Action": "Journal",
+                    "Symbol": "BETA",
+                    "Quantity": "50",
+                    "Description": "Share Transfer",
+                    "Amount": None,
+                    "TransactionDetails": [],
+                },
+            ],
+        }
+        fallback_csv = (
+            "Depot,Date,Symbol,Quantity,Currency\n"
+            "AWARDS ACME,2026-01-01,ACME,25,USD\n"
+            "AWARDS ACME,2026-01-01,CASH,8.50,USD\n"
+            "AWARDS BETA,2026-01-01,BETA,0,USD\n"
+            "AWARDS BETA,2026-01-01,CASH,0,USD\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p_acme = os.path.join(tmpdir, "EquityAwardsCenter_Transactions_20251231000001.json")
+            p_beta = os.path.join(tmpdir, "EquityAwardsCenter_Transactions_20251231000002.json")
+            p_csv = os.path.join(tmpdir, "fallback.csv")
+            with open(p_acme, "w", encoding="utf-8") as f:
+                json.dump(eac_acme, f)
+            with open(p_beta, "w", encoding="utf-8") as f:
+                json.dump(eac_beta, f)
+            with open(p_csv, "w", encoding="utf-8") as f:
+                f.write(fallback_csv)
+
+            importer = SchwabImporter(
+                period_from, period_to, self._default_awards_settings(), strict_consistency=True
+            )
+            with self.assertRaises(ValueError) as ctx:
+                importer.import_dir(tmpdir)
+
+        msg = str(ctx.exception)
+        self.assertIn("Depot AWARDS", msg)
+        self.assertIn("conflicts with previously imported transactions", msg)
+        self.assertIn("2025-01-01..2025-12-31", msg)
+        self.assertIn("separate directory/run", msg)
+
+    def test_conflicting_eac_json_exports_for_same_symbol_raises_error(self):
+        """Two spouses' EAC exports for the same symbol with different vests raise ValueError."""
+        import json
+        import tempfile
+
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+
+        spouse1 = {
+            "FromDate": "01/01/2025",
+            "ToDate": "12/31/2025",
+            "Transactions": [
+                {
+                    "Date": "03/15/2025",
+                    "Action": "Deposit",
+                    "Symbol": "ACME",
+                    "Quantity": "25",
+                    "Description": "RS",
+                    "Amount": None,
+                    "TransactionDetails": [],
+                }
+            ],
+        }
+        spouse2 = {
+            "FromDate": "01/01/2025",
+            "ToDate": "12/31/2025",
+            "Transactions": [
+                {
+                    "Date": "05/20/2025",
+                    "Action": "Deposit",
+                    "Symbol": "ACME",
+                    "Quantity": "40",
+                    "Description": "RS",
+                    "Amount": None,
+                    "TransactionDetails": [],
+                }
+            ],
+        }
+        fallback_csv = "Depot,Date,Symbol,Quantity,Currency\nAWARDS ACME,2026-01-01,ACME,65,USD\n"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p1 = os.path.join(tmpdir, "EquityAwardsCenter_Transactions_20251231000001.json")
+            p2 = os.path.join(tmpdir, "EquityAwardsCenter_Transactions_20251231000002.json")
+            p_csv = os.path.join(tmpdir, "fallback.csv")
+            with open(p1, "w", encoding="utf-8") as f:
+                json.dump(spouse1, f)
+            with open(p2, "w", encoding="utf-8") as f:
+                json.dump(spouse2, f)
+            with open(p_csv, "w", encoding="utf-8") as f:
+                f.write(fallback_csv)
+
+            importer = SchwabImporter(
+                period_from, period_to, self._default_awards_settings(), strict_consistency=True
+            )
+            with self.assertRaises(ValueError) as ctx:
+                importer.import_dir(tmpdir)
+
+        self.assertIn("AWARDS-ACME", str(ctx.exception))
+
+    def test_identical_overlapping_json_exports_deduplicated_cleanly(self):
+        """Valid overlapping exports of the same account (including 3-way overlaps)
+        deduplicate cleanly without errors or duplicate mutations."""
+        import json
+        import tempfile
+
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+
+        tx_q1 = {
+            "Date": "03/15/2025",
+            "Action": "Deposit",
+            "Symbol": "ACME",
+            "Quantity": "25",
+            "Description": "RS",
+            "Amount": None,
+            "TransactionDetails": [],
+        }
+        tx_q2 = {
+            "Date": "06/15/2025",
+            "Action": "Deposit",
+            "Symbol": "ACME",
+            "Quantity": "10",
+            "Description": "RS",
+            "Amount": None,
+            "TransactionDetails": [],
+        }
+        tx_q4 = {
+            "Date": "10/15/2025",
+            "Action": "Deposit",
+            "Symbol": "ACME",
+            "Quantity": "15",
+            "Description": "RS",
+            "Amount": None,
+            "TransactionDetails": [],
+        }
+
+        file_h1 = {
+            "FromDate": "01/01/2025",
+            "ToDate": "08/31/2025",
+            "Transactions": [tx_q1, tx_q2],
+        }
+        file_h2 = {
+            "FromDate": "06/01/2025",
+            "ToDate": "12/31/2025",
+            "Transactions": [tx_q2, tx_q4],
+        }
+        file_full = {
+            "FromDate": "01/01/2025",
+            "ToDate": "12/31/2025",
+            "Transactions": [tx_q4, tx_q1, tx_q2],  # reversed order still matches
+        }
+        fallback_csv = "Depot,Date,Symbol,Quantity,Currency\nAWARDS ACME,2026-01-01,ACME,50,USD\n"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p1 = os.path.join(tmpdir, "EquityAwardsCenter_Transactions_20250831000001.json")
+            p2 = os.path.join(tmpdir, "EquityAwardsCenter_Transactions_20251231000001.json")
+            p3 = os.path.join(tmpdir, "EquityAwardsCenter_Transactions_20251231000002.json")
+            p_csv = os.path.join(tmpdir, "fallback.csv")
+            for path, payload in [(p1, file_h1), (p2, file_h2), (p3, file_full)]:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(payload, f)
+            with open(p_csv, "w", encoding="utf-8") as f:
+                f.write(fallback_csv)
+
+            importer = SchwabImporter(
+                period_from, period_to, self._default_awards_settings(), strict_consistency=True
+            )
+            tax_stmt = importer.import_dir(tmpdir)
+
+        depot = tax_stmt.listOfSecurities.depot[0]
+        acme = depot.security[0]
+        mutations = sorted((s.referenceDate, s.quantity) for s in acme.stock if s.mutation)
+        self.assertEqual(
+            mutations,
+            [
+                (date(2025, 3, 15), Decimal("25")),
+                (date(2025, 6, 15), Decimal("10")),
+                (date(2025, 10, 15), Decimal("15")),
+            ],
+        )
+
+    def test_boundary_day_missing_transaction_in_overlapping_export_raises_error(self):
+        """If a second export includes a transaction on File 1's ToDate that was missing
+        from File 1, overlap validation raises ValueError instead of silently dropping it."""
+        import json
+        import tempfile
+
+        period_from = date(2025, 1, 1)
+        period_to = date(2025, 12, 31)
+
+        file_h1 = {
+            "FromDate": "01/01/2025",
+            "ToDate": "06/30/2025",
+            "Transactions": [
+                {
+                    "Date": "03/15/2025",
+                    "Action": "Deposit",
+                    "Symbol": "ACME",
+                    "Quantity": "25",
+                    "Description": "RS",
+                    "Amount": None,
+                    "TransactionDetails": [],
+                }
+            ],
+        }
+        file_h2 = {
+            "FromDate": "06/30/2025",
+            "ToDate": "12/31/2025",
+            "Transactions": [
+                {
+                    "Date": "06/30/2025",
+                    "Action": "Deposit",
+                    "Symbol": "ACME",
+                    "Quantity": "10",
+                    "Description": "RS",
+                    "Amount": None,
+                    "TransactionDetails": [],
+                }
+            ],
+        }
+        fallback_csv = "Depot,Date,Symbol,Quantity,Currency\nAWARDS ACME,2026-01-01,ACME,35,USD\n"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p1 = os.path.join(tmpdir, "EquityAwardsCenter_Transactions_20250630000001.json")
+            p2 = os.path.join(tmpdir, "EquityAwardsCenter_Transactions_20251231000001.json")
+            p_csv = os.path.join(tmpdir, "fallback.csv")
+            with open(p1, "w", encoding="utf-8") as f:
+                json.dump(file_h1, f)
+            with open(p2, "w", encoding="utf-8") as f:
+                json.dump(file_h2, f)
+            with open(p_csv, "w", encoding="utf-8") as f:
+                f.write(fallback_csv)
+
+            importer = SchwabImporter(
+                period_from, period_to, self._default_awards_settings(), strict_consistency=True
+            )
+            with self.assertRaises(ValueError) as ctx:
+                importer.import_dir(tmpdir)
+
+        self.assertIn("2025-06-30..2025-06-30", str(ctx.exception))
+
+
 if __name__ == '__main__':
     unittest.main()

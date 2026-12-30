@@ -11,7 +11,7 @@ from opensteuerauszug.model.ech0196 import (
     SecurityStock,
     TaxStatement,
 )
-from opensteuerauszug.model.position import SecurityPosition, CashPosition
+from opensteuerauszug.model.position import Position, SecurityPosition, CashPosition
 from opensteuerauszug.render.translations import Language, DEFAULT_LANGUAGE
 from .statement_extractor import StatementExtractor
 from datetime import date, timedelta
@@ -19,7 +19,7 @@ from .fallback_position_extractor import FallbackPositionExtractor
 from .position_extractor import PositionExtractor
 from .transaction_extractor import TransactionExtractor
 from opensteuerauszug.util.date_coverage import DateRangeCoverage
-from collections import defaultdict
+from collections import Counter, defaultdict
 from opensteuerauszug.core.position_reconciler import PositionReconciler
 from opensteuerauszug.config.models import SchwabAccountSettings
 from opensteuerauszug.importers.common import (
@@ -228,6 +228,35 @@ def is_date_in_valid_transaction_range(
     )
 
 
+def _stock_event_signature(position: Position, stock: SecurityStock) -> Tuple[Any, ...]:
+    """Return an order-independent signature for a JSON stock mutation."""
+    return (
+        "stock",
+        position,
+        stock.referenceDate,
+        stock.quantity,
+        stock.balanceCurrency,
+        stock.mutation,
+    )
+
+
+def _payment_event_signature(position: Position, payment: SecurityPayment) -> Tuple[Any, ...]:
+    """Return an order-independent signature for a JSON payment event."""
+    return (
+        "payment",
+        position,
+        payment.paymentDate,
+        payment.amount,
+        payment.amountCurrency,
+        payment.nonRecoverableTaxAmountOriginal,
+        payment.withHoldingTaxClaim,
+    )
+
+
+def _date_in_segments(d: Optional[date], segments: List[Tuple[date, date]]) -> bool:
+    return d is not None and any(seg_start <= d <= seg_end for seg_start, seg_end in segments)
+
+
 class SchwabImporter:
     """
     Imports Schwab account data for a given tax period from PDF and JSON files.
@@ -288,7 +317,11 @@ class SchwabImporter:
             lambda: defaultdict(set)
         )
         # Track covered date ranges for each depot (using DateRangeCoverage)
-        depot_coverage = {}
+        depot_coverage: Dict[str, DateRangeCoverage] = {}
+        # Track already-imported JSON event signatures per depot so overlapping
+        # exports can be checked for conflicting/new transactions instead of
+        # silently dropping them.
+        depot_json_events: Dict[str, List[Tuple[date, Tuple[Any, ...]]]] = defaultdict(list)
         # Collect all positions for common post-processing
         all_positions: List[
             Tuple[
@@ -314,13 +347,22 @@ class SchwabImporter:
                 extractor = TransactionExtractor(filename, self.render_language)
                 transactions = extractor.extract_transactions()
                 if transactions is not None:
-                    newly_covered_segments = defaultdict(list)
+                    newly_covered_segments: Dict[str, List[Tuple[date, date]]] = defaultdict(list)
+                    overlap_segments_by_depot: Dict[str, List[Tuple[date, date]]] = {}
+                    file_ranges_by_depot: Dict[str, Tuple[date, date]] = {}
                     # TODO this loops partly sill as the coverage is the same for all transactions
                     for _, _, _, depot, (start_date, end_date) in transactions:
-                        if depot in newly_covered_segments:
+                        if depot in file_ranges_by_depot:
                             continue
+                        file_ranges_by_depot[depot] = (start_date, end_date)
                         if depot not in depot_coverage:
                             depot_coverage[depot] = DateRangeCoverage()
+
+                        overlap_segments = depot_coverage[depot].overlapping_ranges(
+                            start_date, end_date
+                        )
+                        if overlap_segments:
+                            overlap_segments_by_depot[depot] = overlap_segments
 
                         # Determine newly covered segments for this transaction's date range.
                         # This simulation of get_uncovered_sub_ranges_within is to avoid altering DateRangeCoverage
@@ -358,7 +400,64 @@ class SchwabImporter:
 
                         print(f"Newly covered segments({depot}): {newly_covered_segments}")
 
-                        # Now, mark the entire transaction range as covered in the main tracker for future transactions
+                    # Verify that any overlapping date ranges match already-imported
+                    # transactions rather than silently dropping conflicting data.
+                    for depot, overlap_segments in overlap_segments_by_depot.items():
+                        incoming_in_overlap: Counter[Tuple[Any, ...]] = Counter()
+                        for position, stocks, payments, tx_depot, _ in transactions:
+                            if tx_depot != depot:
+                                continue
+                            for stock_item in stocks or []:
+                                if _date_in_segments(stock_item.referenceDate, overlap_segments):
+                                    incoming_in_overlap[
+                                        _stock_event_signature(position, stock_item)
+                                    ] += 1
+                            for payment_item in payments or []:
+                                if _date_in_segments(payment_item.paymentDate, overlap_segments):
+                                    incoming_in_overlap[
+                                        _payment_event_signature(position, payment_item)
+                                    ] += 1
+
+                        existing_in_overlap: Counter[Tuple[Any, ...]] = Counter(
+                            sig
+                            for ev_date, sig in depot_json_events[depot]
+                            if _date_in_segments(ev_date, overlap_segments)
+                        )
+
+                        if incoming_in_overlap != existing_in_overlap:
+                            only_incoming = incoming_in_overlap - existing_in_overlap
+                            only_existing = existing_in_overlap - incoming_in_overlap
+                            affected_positions = sorted(
+                                {
+                                    sig[1].get_processing_identifier()
+                                    for sig in (only_incoming | only_existing)
+                                }
+                            )
+                            overlap_desc = ", ".join(
+                                f"{s.isoformat()}..{e.isoformat()}" for s, e in overlap_segments
+                            )
+                            hint = (
+                                "Multiple Equity Awards Center (EAC) accounts cannot be combined "
+                                "in a single Schwab import directory because EAC JSON exports do "
+                                "not identify the account; import each EAC account in a separate "
+                                "directory/run."
+                                if depot == "AWARDS"
+                                else "Check for filtered/truncated exports, partial boundary-day "
+                                "exports, or multiple brokerage accounts sharing the same 3-digit "
+                                "suffix."
+                            )
+                            raise ValueError(
+                                f"Depot {depot}: Overlapping transaction file "
+                                f"'{os.path.basename(filename)}' conflicts with previously imported "
+                                f"transactions in date range(s) [{overlap_desc}] "
+                                f"({sum(only_incoming.values())} event(s) only in incoming file, "
+                                f"{sum(only_existing.values())} event(s) only in previously "
+                                f"imported file(s); affected positions: "
+                                f"{', '.join(affected_positions)}). {hint}"
+                            )
+
+                    # Mark the transaction range as covered after overlap validation passes.
+                    for depot, (start_date, end_date) in file_ranges_by_depot.items():
                         depot_coverage[depot].mark_covered(start_date, end_date)
 
                     for position, stocks, payments, depot, (start_date, end_date) in transactions:
@@ -366,20 +465,32 @@ class SchwabImporter:
                         if stocks:
                             for stock_item in stocks:
                                 # Corrected attribute: referenceDate instead of balanceDate
-                                if stock_item.referenceDate is not None and any(
-                                    seg_start <= stock_item.referenceDate <= seg_end
-                                    for seg_start, seg_end in newly_covered_segments[depot]
+                                if _date_in_segments(
+                                    stock_item.referenceDate, newly_covered_segments[depot]
                                 ):
                                     filtered_stocks.append(stock_item)
+                                    assert stock_item.referenceDate is not None
+                                    depot_json_events[depot].append(
+                                        (
+                                            stock_item.referenceDate,
+                                            _stock_event_signature(position, stock_item),
+                                        )
+                                    )
 
                         filtered_payments = []
                         if payments:
                             for payment_item in payments:
-                                if payment_item.paymentDate is not None and any(
-                                    seg_start <= payment_item.paymentDate <= seg_end
-                                    for seg_start, seg_end in newly_covered_segments[depot]
+                                if _date_in_segments(
+                                    payment_item.paymentDate, newly_covered_segments[depot]
                                 ):
                                     filtered_payments.append(payment_item)
+                                    assert payment_item.paymentDate is not None
+                                    depot_json_events[depot].append(
+                                        (
+                                            payment_item.paymentDate,
+                                            _payment_event_signature(position, payment_item),
+                                        )
+                                    )
 
                         if filtered_stocks:
                             for i, stock_item in enumerate(filtered_stocks):

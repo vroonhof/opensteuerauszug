@@ -60,3 +60,19 @@ class DateRangeCoverage:
             if b <= d <= e:
                 return (b, e)
         return None
+
+    def overlapping_ranges(self, begin: date, end: date) -> List[Tuple[date, date]]:
+        """
+        Return the sorted, non-overlapping sub-ranges of [begin, end] (inclusive)
+        that are already covered.
+        """
+        if begin > end:
+            raise ValueError("Begin date must not be after end date.")
+        overlaps: List[Tuple[date, date]] = []
+        for b, e in self.covered:
+            if e < begin:
+                continue
+            if b > end:
+                break
+            overlaps.append((max(b, begin), min(e, end)))
+        return overlaps

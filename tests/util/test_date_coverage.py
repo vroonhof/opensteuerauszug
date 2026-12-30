@@ -59,3 +59,27 @@ def test_maximal_covered_range_containing_for_uncovered_date():
     cov.mark_covered(date(2024, 1, 1), date(2024, 1, 10))
     cov.mark_covered(date(2024, 1, 15), date(2024, 1, 20))
     assert cov.maximal_covered_range_containing(date(2024, 1, 12)) is None
+
+
+def test_overlapping_ranges_returns_covered_subranges():
+    cov = DateRangeCoverage()
+    cov.mark_covered(date(2024, 1, 1), date(2024, 1, 10))
+    cov.mark_covered(date(2024, 1, 20), date(2024, 1, 31))
+
+    assert cov.overlapping_ranges(date(2024, 1, 11), date(2024, 1, 19)) == []
+    assert cov.overlapping_ranges(date(2024, 1, 5), date(2024, 1, 25)) == [
+        (date(2024, 1, 5), date(2024, 1, 10)),
+        (date(2024, 1, 20), date(2024, 1, 25)),
+    ]
+    assert cov.overlapping_ranges(date(2024, 1, 3), date(2024, 1, 7)) == [
+        (date(2024, 1, 3), date(2024, 1, 7)),
+    ]
+
+
+def test_overlapping_ranges_invalid_range_raises():
+    cov = DateRangeCoverage()
+    try:
+        cov.overlapping_ranges(date(2024, 1, 10), date(2024, 1, 1))
+        assert False, "Should raise ValueError for invalid range"
+    except ValueError:
+        pass
