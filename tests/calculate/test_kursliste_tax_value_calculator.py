@@ -23,6 +23,7 @@ from opensteuerauszug.model.ech0196 import (
 )
 from opensteuerauszug.model.critical_warning import CriticalWarningCategory
 from opensteuerauszug.model.kursliste import (
+    ExchangeRateYearEnd,
     Fund,
     Kursliste,
     Legend,
@@ -2570,3 +2571,66 @@ def test_kursliste_calculator_fails_on_bond_security(kursliste_manager):
 
     assert "Bonds are not supported" in str(excinfo.value)
     assert "#262" in str(excinfo.value)
+
+
+def test_kursliste_updates_security_country_from_kursliste():
+    """A foreign-domiciled security imported with a US-broker default country='US'
+    should adopt the official domicile country from the Kursliste."""
+    ch_share = Share(
+        id=1,
+        valorNumber=1234567,
+        isin="CH0000000001",
+        securityGroup=SecurityGroupESTV.SHARE,
+        securityName="Swiss Biotech AG",
+        institutionId=1,
+        institutionName="Swiss Biotech AG",
+        country="CH",
+        currency="CHF",
+        nominalValue=Decimal("0.03"),
+        payment=[],
+    )
+    kursliste = Kursliste(
+        version="2.2.0.0",
+        creationDate=datetime(2025, 1, 1),
+        year=2025,
+        shares=[ch_share],
+        exchangeRatesYearEnd=[
+            ExchangeRateYearEnd(currency="USD", year=2025, value=Decimal("0.80")),
+        ],
+    )
+    mgr = KurslisteManager()
+    mgr.kurslisten[2025] = KurslisteAccessor([kursliste], 2025)
+
+    provider = KurslisteExchangeRateProvider(mgr)
+    calc = KurslisteTaxValueCalculator(
+        mode=CalculationMode.OVERWRITE, exchange_rate_provider=provider
+    )
+
+    security = Security(
+        country="US",
+        securityName="SWISS BIOTECH AG (SBIO)",
+        positionId=1,
+        currency="USD",
+        quotationType="PIECE",
+        securityCategory="SHARE",
+        isin=ISINType("CH0000000001"),
+        valorNumber=ValorNumber(1234567),
+        taxValue=SecurityTaxValue(
+            referenceDate=date(2025, 12, 31),
+            quotationType="PIECE",
+            quantity=Decimal("100"),
+            balanceCurrency="USD",
+        ),
+        stock=[
+            SecurityStock(
+                referenceDate=date(2025, 1, 1),
+                mutation=False,
+                quotationType="PIECE",
+                quantity=Decimal("100"),
+                balanceCurrency="USD",
+            )
+        ],
+    )
+
+    calc._handle_Security(security, "security")
+    assert security.country == "CH"

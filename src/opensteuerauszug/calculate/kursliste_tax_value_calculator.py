@@ -189,6 +189,12 @@ class KurslisteTaxValueCalculator(MinimalTaxValueCalculator):
             # whether the security is listed in the Kursliste and emit a warning if not.
             lookup_year = security.stock[-1].referenceDate.year
 
+        if lookup_year is None and security.payment:
+            for p in security.payment:
+                if p.paymentDate:
+                    lookup_year = p.paymentDate.year
+                    break
+
         if lookup_year is None:
             super()._handle_Security(security, path_prefix)
             return
@@ -217,6 +223,8 @@ class KurslisteTaxValueCalculator(MinimalTaxValueCalculator):
                 except Exception:
                     valor_int = kl_sec.valorNumber
                 self._set_field_value(security, "valorNumber", valor_int, path_prefix)
+            if getattr(kl_sec, "country", None) and security.country != kl_sec.country:
+                self._set_field_value(security, "country", kl_sec.country, path_prefix)
         else:
             ident = (
                 security.isin
@@ -572,12 +580,35 @@ class KurslisteTaxValueCalculator(MinimalTaxValueCalculator):
 
         reconciler = PositionReconciler(stock, identifier=f"{security.isin or 'SEC'}-payments")
 
-        ref_year = (
-            security.taxValue.referenceDate.year
-            if security.taxValue and security.taxValue.referenceDate
-            else security.stock[-1].referenceDate.year
-        )
+        if security.taxValue and security.taxValue.referenceDate:
+            ref_year = security.taxValue.referenceDate.year
+        elif security.stock and security.stock[-1].referenceDate:
+            ref_year = security.stock[-1].referenceDate.year
+        elif security.payment and security.payment[0].paymentDate:
+            ref_year = security.payment[0].paymentDate.year
+        else:
+            super().computePayments(security, path_prefix)
+            return
         accessor = self.kursliste_manager.get_kurslisten_for_year(ref_year)
+
+        # Preserve broker-reported gross dividend totals by (paymentDate, currency)
+        # so that payments whose exDate fell in the prior tax year (on shares sold
+        # before Jan 1) can still infer the entitled share count when stock history
+        # starts at 0 on Jan 1.
+        broker_div_by_date_ccy: dict[tuple[date, Optional[str]], Decimal] = {}
+        for bp in security.broker_payments or security.payment or []:
+            if bp.paymentDate is None:
+                continue
+            if bp.nonRecoverableTax is not None or (bp.nonRecoverableTaxAmountOriginal is not None):
+                continue
+            gross_orig = (
+                bp.amount if (bp.amount is not None and bp.amount > 0) else bp.grossRevenueB
+            )
+            if gross_orig and gross_orig > 0:
+                key = (bp.paymentDate, bp.amountCurrency)
+                broker_div_by_date_ccy[key] = (
+                    broker_div_by_date_ccy.get(key, Decimal("0")) + gross_orig
+                )
 
         # Pre-compute all tax-event dates across this security's payments so that
         # _validate_stock_split can skip fallback dates that would cross another event.
@@ -645,6 +676,50 @@ class KurslisteTaxValueCalculator(MinimalTaxValueCalculator):
                 )
 
             quantity = pos.quantity
+
+            if (
+                quantity == 0
+                and pay.exDate is not None
+                and pay.exDate.year < ref_year
+                and pay.paymentValue
+                and pay.paymentValue > 0
+            ):
+                broker_gross = broker_div_by_date_ccy.get(
+                    (pay.paymentDate, pay.currency)
+                ) or broker_div_by_date_ccy.get((pay.paymentDate, None))
+                if broker_gross and broker_gross > 0:
+                    inferred_qty = (broker_gross / pay.paymentValue).quantize(Decimal("0.0001"))
+                    if inferred_qty > 0:
+                        quantity = inferred_qty
+                        logger.info(
+                            "Inferred prior-year ex-date quantity %s for %s payment on %s "
+                            "(exDate=%s, broker gross=%s, KL unit=%s).",
+                            quantity,
+                            security.isin or security.securityName,
+                            pay.paymentDate,
+                            pay.exDate,
+                            broker_gross,
+                            pay.paymentValue,
+                        )
+                        if not (security.taxValue and security.taxValue.referenceDate):
+                            sec_ident = security.isin or security.securityName
+                            warning_msg = (
+                                f"Payment '{pay.paymentDate}' for security "
+                                f"'{sec_ident}' has an ex-date "
+                                f"({pay.exDate}) in the previous year. "
+                                f"The dividend quantity was inferred from the "
+                                f"broker payment because mutations from the "
+                                f"previous year are not processed. "
+                                f"Please double-check the amount."
+                            )
+                            logger.warning(warning_msg)
+                            self._previous_year_exdate_warnings.append(
+                                {
+                                    "message": warning_msg,
+                                    "identifier": sec_ident,
+                                    "payment_date": pay.paymentDate,
+                                }
+                            )
 
             logger.debug("quantity %s found for date %s", quantity, reconciliation_date)
             if quantity == 0:
