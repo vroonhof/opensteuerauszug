@@ -145,3 +145,35 @@ while other Python tools can consume the standardized lock.
 Arguments are forwarded to `uv lock`, so `--upgrade-package <name>` can be used for a
 targeted dependency update. The Git dependencies remain sourced from their declared
 repositories and their resolved commit IDs are recorded in both lockfiles.
+
+### Worktree Output Comparison (`scripts/compare_worktrees.py`)
+
+Compares the XML and PDF outputs produced by two worktrees (or git refs, checked out to
+temporary detached worktrees) against the same sample set with `EXTRA_SAMPLE_DIR` set.
+If `--extra-sample-dir` and `EXTRA_SAMPLE_DIR` are not set (in env or `.env`), it falls
+back to `<base>/private/samples` (or `<cwd>/private/samples` when `<base>` is a git ref).
+
+**Usage Examples:**
+
+```bash
+# Compare two existing worktrees using private/samples
+./scripts/compare_worktrees.py /path/to/main-wt /path/to/pr-wt
+
+# Compare git refs with an explicit EXTRA_SAMPLE_DIR, IBKR imports only
+./scripts/compare_worktrees.py main pr-branch --extra-sample-dir ~/my-samples --mode imports --importer ibkr
+
+# Preview resolved paths, runners, and discovered jobs
+./scripts/compare_worktrees.py . main --dry-run
+```
+
+For each worktree, execution prefers `uv run --project <worktree> [--locked]` (so each
+worktree uses its own locked dependencies with no `sys.path` manipulation), then
+`<worktree>/.venv/bin/python`, and only falls back to injecting `<worktree>/src` into the
+current interpreter if neither is available (or `--no-uv` / `--python-*` is passed).
+
+XML diffs canonicalize whitespace/attributes/decimals and mask the root `creationDate`
+attribute by default (`--no-ignore-creation-date` disables masking). PDF comparisons check
+exact byte equality first, then page count, page dimensions, and per-page extracted text
+so timestamp/barcode file-ID churn does not cause false-positive failures. Full unified
+diffs and generated artifacts are saved when differences or errors occur (or with `--keep`).
+Exit codes: `0` match, `1` diff found, `2` failure or no jobs discovered.
