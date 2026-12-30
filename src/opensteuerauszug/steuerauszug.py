@@ -13,6 +13,7 @@ from .config.models import (
     FidelityAccountSettings,
     DegiroAccountSettings,
     MssbAccountSettings,
+    YuhAccountSettings,
 )
 from .render.translations import DEFAULT_LANGUAGE
 from .core.identifier_loader import SecurityIdentifierMapLoader
@@ -69,6 +70,7 @@ class ImporterType(str, Enum):
     FIDELITY = "fidelity"
     DEGIRO = "degiro"
     MSSB = "mssb"
+    YUH = "yuh"
     NONE = "none"
 
 
@@ -315,6 +317,7 @@ def process(
     all_ibkr_account_settings_models: List[IbkrAccountSettings] = []
     all_degiro_account_settings_models: List[DegiroAccountSettings] = []
     all_mssb_account_settings_models: List[MssbAccountSettings] = []
+    all_yuh_account_settings_models: List[YuhAccountSettings] = []
     effective_config_file = resolve_config_file(config_file)
     config_manager = ConfigManager(config_file_path=str(effective_config_file))
 
@@ -360,6 +363,8 @@ def process(
         target_broker_kind_for_config_loading = "degiro"
     elif importer_type == ImporterType.MSSB:
         target_broker_kind_for_config_loading = "mssb"
+    elif importer_type == ImporterType.YUH:
+        target_broker_kind_for_config_loading = "yuh"
     elif broker_name:
         target_broker_kind_for_config_loading = broker_name.lower()
         print(
@@ -403,6 +408,10 @@ def process(
                 elif acc_settings.kind == "mssb":
                     all_mssb_account_settings_models.append(
                         cast(MssbAccountSettings, acc_settings.settings)
+                    )
+                elif acc_settings.kind == "yuh":
+                    all_yuh_account_settings_models.append(
+                        cast(YuhAccountSettings, acc_settings.settings)
                     )
                 else:
                     print(
@@ -453,6 +462,8 @@ def process(
                 print(
                     f"Successfully loaded {len(all_mssb_account_settings_models)} MSSB account(s)."
                 )
+            if all_yuh_account_settings_models:
+                print(f"Successfully loaded {len(all_yuh_account_settings_models)} Yuh account(s).")
 
         except ValueError as e:
             print(f"Error loading configuration: {e}")
@@ -684,6 +695,38 @@ def process(
                 )
                 statement = mssb_importer.import_dir(str(input_file))
                 print("MSSB import complete.")
+
+            elif importer_type == ImporterType.YUH:
+                if not parsed_period_from or not parsed_period_to:
+                    raise typer.BadParameter(
+                        "--period-from and --period-to are required for the Yuh importer."
+                    )
+                if not all_yuh_account_settings_models:
+                    print(
+                        "No specific Yuh account settings found/loaded from config. Using empty list for importer settings."
+                    )
+                effective_identifiers_csv_path = resolve_security_identifiers_file(
+                    identifiers_csv_path_opt
+                )
+                identifier_loader = SecurityIdentifierMapLoader(str(effective_identifiers_csv_path))
+                security_identifier_map = identifier_loader.load_map()
+                print(
+                    f"Initializing YuhImporter with {len(all_yuh_account_settings_models)} Yuh account configuration(s)."
+                )
+                from .importers.yuh.yuh_importer import YuhImporter
+
+                yuh_importer = YuhImporter(
+                    period_from=parsed_period_from,
+                    period_to=parsed_period_to,
+                    account_settings_list=all_yuh_account_settings_models,
+                    identifier_map=security_identifier_map,
+                    render_language=render_language,
+                )
+                if input_file.is_dir():
+                    statement = yuh_importer.import_dir(str(input_file))
+                else:
+                    statement = yuh_importer.import_files([str(input_file)])
+                print("Yuh import complete.")
 
             elif importer_type == ImporterType.NONE and not raw_import:
                 print(

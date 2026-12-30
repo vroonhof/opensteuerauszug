@@ -116,6 +116,18 @@ class MssbAccountSettings(AccountSettingsBase):
     pass
 
 
+class YuhAccountSettings(AccountSettingsBase):
+    '''Specific configuration settings for a Yuh account.'''
+
+    closing_balances: Dict[str, Decimal] = Field(
+        default_factory=dict,
+        description=(
+            "Optional explicit year-end cash balances by currency to override "
+            "activity-reconstructed balances."
+        ),
+    )
+
+
 class CalculateSettings(BaseModel):
     """Settings for the calculation process."""
 
@@ -138,6 +150,7 @@ SpecificAccountSettingsUnion = Union[
     FidelityAccountSettings,
     DegiroAccountSettings,
     MssbAccountSettings,
+    YuhAccountSettings,
 ]
 
 
@@ -149,7 +162,7 @@ class ConcreteAccountSettings(BaseModel):
     or other specific types in the future.
     '''
 
-    kind: Literal["schwab", "ibkr", "fidelity", "degiro", "mssb"]
+    kind: Literal["schwab", "ibkr", "fidelity", "degiro", "mssb", "yuh"]
     settings: SpecificAccountSettingsUnion
 
     # Delegate attribute access to the underlying specific settings model
